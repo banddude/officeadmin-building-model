@@ -390,11 +390,17 @@ def _find_dimension(text: str) -> tuple[float, tuple[int, int]] | None:
     match = _DIM_RE.search(text)
     if not match:
         return None
-    feet = _number(match.group("feet")) if match.group("feet") else 0.0
-    inches = _number(match.group("inches")) if match.group("inches") else 0.0
-    if match.group("only_inches"):
-        inches = _number(match.group("only_inches"))
-    return ((feet * 12.0 + inches) * _INCH_M, match.span())
+    try:
+        feet = _number(match.group("feet")) if match.group("feet") else 0.0
+        inches = _number(match.group("inches")) if match.group("inches") else 0.0
+        if match.group("only_inches"):
+            inches = _number(match.group("only_inches"))
+        metres = (feet * 12.0 + inches) * _INCH_M
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return None
+    if not math.isfinite(metres):
+        return None
+    return metres, match.span()
 
 
 # Plan drawings that are not floor plans. Their titles alone never make a sheet
@@ -645,31 +651,69 @@ def _unlabeled_ruled_drawing_title(
     return " ".join(_clean_text(item.text).upper() for item in lines)
 
 
-def _scale_candidates(page: PdfPageObservation) -> list[tuple[float, str, str]]:
-    """Printed scales as (metres per point, matched text, source element id)."""
+_SCALE_NUMBER = r"[+-]?(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)"
+_IMPERIAL_SCALE = re.compile(
+    rf"(?<![\w./+\-])(?:SCALE\s*[:=]?\s*)?(?P<paper>{_SCALE_NUMBER})\s*[\"″”]\s*=\s*"
+    rf"(?P<feet>{_SCALE_NUMBER})\s*['′’]\s*(?:-\s*(?P<inches>{_SCALE_NUMBER})\s*[\"″”])?",
+    re.IGNORECASE,
+)
+_METRIC_SCALE = re.compile(
+    r"\bSCALE\s*[:=]?\s*1\s*:\s*(?P<ratio>[+-]?\d+(?:\.\d+)?)\b(?![./])",
+    re.IGNORECASE,
+)
+_EXPLICIT_NOT_TO_SCALE = re.compile(
+    r"^\s*(?:SCALE\s*[:=]?\s*)?(?:NOT\s+TO\s+SCALE|N\.?\s*T\.?\s*S\.?)\s*$",
+    re.IGNORECASE,
+)
 
+
+def _scale_scan(
+    page: PdfPageObservation,
+) -> tuple[list[tuple[float, str, str]], list[tuple[str, str]]]:
+    """Retain valid candidates and invalid matched annotations separately.
+
+    Invalid arithmetic is evidence of unresolved scale, not permission to
+    fall back to another annotation in the same drawing.
+    """
     result: list[tuple[float, str, str]] = []
-    imperial = re.compile(
-        rf"(?:SCALE\s*[:=]?\s*)?(?P<paper>{_NUM})\s*[\"″”]\s*=\s*"
-        rf"(?P<feet>{_NUM})\s*['′’]\s*(?:-\s*(?P<inches>{_NUM})\s*[\"″”])?",
-        re.IGNORECASE,
-    )
-    metric = re.compile(r"\bSCALE\s*[:=]?\s*1\s*:\s*(?P<ratio>\d+(?:\.\d+)?)\b", re.IGNORECASE)
+    invalid: list[tuple[str, str]] = []
     for item in page.texts:
         text = _clean_text(item.text)
-        for match in imperial.finditer(text):
-            paper_inches = _number(match.group("paper"))
-            real_inches = _number(match.group("feet")) * 12.0
-            if match.group("inches"):
-                real_inches += _number(match.group("inches"))
-            if paper_inches > 0 and real_inches > 0:
-                ratio = real_inches / paper_inches
-                result.append((ratio * _INCH_M / _PT_PER_INCH, match.group(0), item.element_id))
-        for match in metric.finditer(text):
-            ratio = float(match.group("ratio"))
-            if ratio > 0:
-                result.append((ratio * _INCH_M / _PT_PER_INCH, match.group(0), item.element_id))
-    return result
+        for match in _IMPERIAL_SCALE.finditer(text):
+            try:
+                paper = _number(match.group("paper"))
+                feet = _number(match.group("feet"))
+                inches = _number(match.group("inches")) if match.group("inches") else 0.0
+                if not all(math.isfinite(value) for value in (paper, feet, inches)):
+                    raise ValueError("non-finite scale")
+                if paper <= 0 or feet < 0 or inches < 0:
+                    raise ValueError("non-positive or negative scale")
+                value = ((feet * 12.0 + inches) / paper) * _INCH_M / _PT_PER_INCH
+                if not math.isfinite(value) or value <= 0:
+                    raise ValueError("invalid metres per point")
+            except (ValueError, ZeroDivisionError, OverflowError):
+                invalid.append((match.group(0), item.element_id))
+                continue
+            result.append((value, match.group(0), item.element_id))
+        for match in _METRIC_SCALE.finditer(text):
+            try:
+                value = float(match.group("ratio")) * _INCH_M / _PT_PER_INCH
+                if not math.isfinite(value) or value <= 0:
+                    raise ValueError("invalid metres per point")
+            except (ValueError, OverflowError):
+                invalid.append((match.group(0), item.element_id))
+                continue
+            result.append((value, match.group(0), item.element_id))
+    return result, invalid
+
+
+def _scale_candidates(page: PdfPageObservation) -> list[tuple[float, str, str]]:
+    """Valid printed scales used only as candidates for drawing detection."""
+    return _scale_scan(page)[0]
+
+
+def _explicit_not_to_scale(page: PdfPageObservation) -> bool:
+    return any(_EXPLICIT_NOT_TO_SCALE.fullmatch(_clean_text(item.text)) for item in page.texts)
 
 
 def _resolve_scale(
@@ -689,13 +733,33 @@ def _resolve_scale(
     if override:
         return _Scale(override.meters_per_point, override.confidence, override.note, None)
 
-    candidates = _scale_candidates(page)
+    candidates, invalid = _scale_scan(page)
+    not_to_scale = _explicit_not_to_scale(page)
     inherited = False
-    if not candidates and sheet_texts:
-        candidates = _scale_candidates(replace(page, texts=sheet_texts))
+    if not candidates and not invalid and not not_to_scale and sheet_texts:
+        inherited_page = replace(page, texts=sheet_texts)
+        candidates, invalid = _scale_scan(inherited_page)
+        not_to_scale = _explicit_not_to_scale(inherited_page)
         inherited = bool(candidates)
+    if invalid:
+        ambiguities.append({
+            "page": page.page_number,
+            "code": "scale_invalid",
+            "detail": "invalid numeric scale annotation; supply ScaleOverride",
+            "source_text": [text for text, _ in invalid],
+            "source_element_ids": [identity for _, identity in invalid],
+        })
+        return None
+    if not_to_scale and candidates:
+        ambiguities.append({
+            "page": page.page_number,
+            "code": "scale_conflict",
+            "detail": "explicit not-to-scale marker conflicts with printed scale; supply ScaleOverride",
+            "source_text": [item[1] for item in candidates],
+        })
+        return None
     if not candidates:
-        nts = any("NOT TO SCALE" in item.text.upper() or re.search(r"\bNTS\b", item.text.upper()) for item in page.texts)
+        nts = not_to_scale or any("NOT TO SCALE" in item.text.upper() or re.search(r"\bNTS\b", item.text.upper()) for item in page.texts)
         ambiguities.append(
             {
                 "page": page.page_number,
@@ -8110,8 +8174,8 @@ def drawing_level_names(page: PdfPageObservation) -> tuple[str, ...]:
 def printed_sheet_scale(page: PdfPageObservation) -> tuple[float, str, str] | None:
     """The sheet's printed scale as (metres per point, text, element id), if unambiguous."""
 
-    candidates = _scale_candidates(page)
-    if not candidates:
+    candidates, invalid = _scale_scan(page)
+    if invalid or not candidates or _explicit_not_to_scale(page):
         return None
     first = candidates[0][0]
     if any(abs(value - first) / first > 1e-6 for value, _, _ in candidates[1:]):

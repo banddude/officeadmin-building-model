@@ -10708,6 +10708,7 @@ class ElectricalPdfImporter:
         excluded_page_reasons: Mapping[int, str] | None = None,
         wall_evidence: SourceWallEvidence | None = None,
         architecture_document: Any | None = None,
+        wall_evidence_by_page: Mapping[int, SourceWallEvidence] | None = None,
     ) -> BuildingModel:
         return self.import_document(
             extract_pdf(path, source_id=source_id),
@@ -10716,6 +10717,7 @@ class ElectricalPdfImporter:
             excluded_page_reasons=excluded_page_reasons,
             wall_evidence=wall_evidence,
             architecture_document=architecture_document,
+            wall_evidence_by_page=wall_evidence_by_page,
         )
 
     def import_document(
@@ -10728,6 +10730,7 @@ class ElectricalPdfImporter:
         page_type_filters: Mapping[int, frozenset[str]] | None = None,
         wall_evidence: SourceWallEvidence | None = None,
         architecture_document: Any | None = None,
+        wall_evidence_by_page: Mapping[int, SourceWallEvidence] | None = None,
     ) -> BuildingModel:
         selected_page_numbers, excluded_reasons = _normalize_selected_pages(
             document, selected_pages, excluded_page_reasons,
@@ -10739,18 +10742,34 @@ class ElectricalPdfImporter:
                     f"instance hint {hint.identity_key!r} references original page "
                     f"{hint.page}, which is outside selected_pages"
                 )
-        if wall_evidence is not None:
-            _validate_wall_evidence_binding(document, wall_evidence)
-            if wall_evidence.page_number not in selected_page_set:
+        if wall_evidence_by_page is not None:
+            if wall_evidence is not None:
+                raise ElectricalPdfError("supply single wall evidence or page-indexed evidence, not both")
+            if architecture_document is None:
+                raise ElectricalPdfError("page-indexed wall evidence requires architecture extraction")
+            if not isinstance(wall_evidence_by_page, Mapping):
+                raise ElectricalPdfError("wall_evidence_by_page must be a page-indexed mapping")
+            evidence_map = dict(wall_evidence_by_page)
+            if any(type(page) is not int or not isinstance(evidence, SourceWallEvidence)
+                   or page != evidence.page_number for page, evidence in evidence_map.items()):
+                raise ElectricalPdfError("wall evidence page keys must match typed handoff pages")
+            if set(evidence_map) != selected_page_set:
+                raise ElectricalPdfError("page-indexed wall evidence must cover exactly selected_pages")
+        else:
+            evidence_map = {} if wall_evidence is None else {wall_evidence.page_number: wall_evidence}
+        for page, evidence in sorted(evidence_map.items()):
+            _validate_wall_evidence_binding(document, evidence)
+            if page not in selected_page_set:
                 raise ElectricalPdfError(
-                    f"wall evidence page {wall_evidence.page_number} is outside selected_pages"
+                    f"wall evidence page {page} is outside selected_pages"
                 )
         if architecture_document is not None:
-            if wall_evidence is None:
+            if not evidence_map:
                 raise ElectricalPdfError("architecture extraction requires source wall evidence")
             from .branch_geometry import _bound_wall_evidence
-            _bound_wall_evidence(document, wall_evidence, architecture_document)
-        wall_chains_by_page = _wall_chains_by_page(wall_evidence)
+            for evidence in evidence_map.values():
+                _bound_wall_evidence(document, evidence, architecture_document)
+        wall_chains_by_page = {page: evidence.chains for page, evidence in evidence_map.items()}
         transforms, region_transforms, has_explicit_registration = _resolve_page_transforms(
             document,
             page_transforms,
@@ -12604,10 +12623,12 @@ class ElectricalPdfImporter:
                 # geometry veto before ANY materializer, including direct tags
                 # on unarrowed components. A later homerun-only continue cannot
                 # revoke memberships already admitted by another path.
-                geometry_reason = None
+                geometry_reason = (
+                    "branch_wall_evidence_missing" if page not in evidence_map else None
+                )
                 geometry_component = [v for v in component
                     if v.element_id not in homerun_arrowhead_ids]
-                if not unknown and geometry_component:
+                if not unknown and not geometry_reason and geometry_component:
                     enclosing = (touching_unclaimed_closed(geometry_component)
                         or component_encloses_area(geometry_component))
                     if enclosing is not None:
@@ -12621,9 +12642,9 @@ class ElectricalPdfImporter:
                         if conflict is not None:
                             geometry_reason = "enters_classified_wall_chain"
                             row["wall_chain_id"] = conflict.chain_id
-                    if geometry_reason:
-                        row["status"] = "unresolved"
-                        row["reason_code"] = geometry_reason
+                if geometry_reason:
+                    row["status"] = "unresolved"
+                    row["reason_code"] = geometry_reason
                 branch_ownership_diagnostics.append(row)
                 if not unknown and not geometry_reason:
                     for owner_id in attached:
@@ -12635,8 +12656,23 @@ class ElectricalPdfImporter:
                     unresolved_circuits.append({**row, "kind": "branch_ownership",
                         "source_element_id": row["source_element_ids"][0],
                         "reason_code": geometry_reason or "branch_ownership_unresolved",
-                        "reason": ("whole-component geometry rejected before materialization"
-                            if geometry_reason else "whole-component electrical ownership is not established")})
+                        "reason": (
+                            "selected page has no source-bound wall handoff"
+                            if geometry_reason == "branch_wall_evidence_missing" else
+                            "whole-component geometry rejected before materialization"
+                            if geometry_reason else "whole-component electrical ownership is not established"
+                        )})
+            # The compatibility single-page handoff cannot authorize even a
+            # geometry-free direct tag or named-text link on another page.
+            # Preserve recognition, but reject all unsupported circuit claims.
+            missing_handoff_pages = selected_page_set - evidence_map.keys()
+            rejected_branch_load_ids.update(
+                entity.id for entity in devices
+                if entity_source_positions[entity.id][0] in missing_handoff_pages
+            )
+            rejected_branch_annotation_ids.update(
+                text.element_id for text in texts if text.page in missing_handoff_pages
+            )
         if architecture_document is not None:
             from .branch_geometry import discriminate_branch_geometry
             source_vectors = {vector.element_id: vector for vector in vectors}
@@ -12651,7 +12687,7 @@ class ElectricalPdfImporter:
                     eligible_vector_ids=tuple(vector.element_id for vector in circuit_vectors),
                     own_symbol_outline_ids=tuple(vector.element_id for vector in
                         component_own_symbol_outlines(component) if vector.closed),
-                    wall_evidence=wall_evidence if wall_evidence.page_number == page else None,
+                    wall_evidence=evidence_map.get(page),
                     architecture_document=architecture_document,
                     snap_tolerance_pt=snap_tolerance_pt,
                 )
@@ -12809,8 +12845,8 @@ class ElectricalPdfImporter:
                         "reason": (
                             "branch run contacts positively classified "
                             "architectural wall evidence "
-                            f"({wall_evidence.evidence_kind} classifier "
-                            f"{wall_evidence.classifier} v{wall_evidence.classifier_version}, "
+                            f"({evidence_map[page].evidence_kind} classifier "
+                            f"{evidence_map[page].classifier} v{evidence_map[page].classifier_version}, "
                             + (
                                 "open chain"
                                 if wall_conflict.open
@@ -12826,7 +12862,7 @@ class ElectricalPdfImporter:
                                 for element_id in segment.source_element_ids
                             }
                         ),
-                        "wall_evidence_source_sha256": wall_evidence.content_sha256,
+                        "wall_evidence_source_sha256": evidence_map[page].content_sha256,
                         "component_vector_count": len(component),
                     }
                 )
@@ -13265,7 +13301,7 @@ class ElectricalPdfImporter:
                                 for element_id in segment.source_element_ids
                             }
                         ),
-                        "wall_evidence_source_sha256": wall_evidence.content_sha256,
+                        "wall_evidence_source_sha256": evidence_map[page].content_sha256,
                     }
                 )
                 continue
@@ -14240,7 +14276,24 @@ class ElectricalPdfImporter:
                        if architecture_document is not None else {}),
                     **({"branch_ownership_checks": branch_ownership_diagnostics}
                        if architecture_document is not None else {}),
+                    **({"branch_wall_evidence_by_page": [
+                        {"page": page, "source_id": evidence.source_id,
+                         "content_sha256": evidence.content_sha256,
+                         "classifier": evidence.classifier,
+                         "classifier_version": evidence.classifier_version,
+                         "drawing_index": evidence.drawing_index,
+                         "frame_pt": list(evidence.frame_pt),
+                         "evidence_kind": evidence.evidence_kind,
+                         "confidence": evidence.confidence,
+                         "chain_count": len(evidence.chains),
+                         "open_chain_count": sum(chain.open for chain in evidence.chains)}
+                        for page, evidence in sorted(evidence_map.items())
+                    ]} if wall_evidence_by_page is not None else {}),
+                    **({"branch_wall_evidence_missing_pages": sorted(selected_page_set - evidence_map.keys())}
+                       if architecture_document is not None else {}),
                     "branch_wall_evidence": (
+                        {"status": "applied_by_page", "pages": sorted(evidence_map)}
+                        if wall_evidence_by_page is not None else
                         {
                             "status": "applied",
                             "source_id": wall_evidence.source_id,
@@ -14307,6 +14360,7 @@ def import_pdf(
     schedule_reviews: Sequence[PanelScheduleReview | Mapping[str, Any]] = (),
     wall_evidence: SourceWallEvidence | None = None,
     architecture_document: Any | None = None,
+    wall_evidence_by_page: Mapping[int, SourceWallEvidence] | None = None,
     circuit_policy: str = "legacy",
 ) -> BuildingModel:
     return ElectricalPdfImporter(
@@ -14321,6 +14375,7 @@ def import_pdf(
         excluded_page_reasons=excluded_page_reasons,
         wall_evidence=wall_evidence,
         architecture_document=architecture_document,
+        wall_evidence_by_page=wall_evidence_by_page,
     )
 
 
@@ -14334,6 +14389,7 @@ def import_document(
     schedule_reviews: Sequence[PanelScheduleReview | Mapping[str, Any]] = (),
     wall_evidence: SourceWallEvidence | None = None,
     architecture_document: Any | None = None,
+    wall_evidence_by_page: Mapping[int, SourceWallEvidence] | None = None,
     circuit_policy: str = "legacy",
 ) -> BuildingModel:
     return ElectricalPdfImporter(
@@ -14347,6 +14403,7 @@ def import_document(
         excluded_page_reasons=excluded_page_reasons,
         wall_evidence=wall_evidence,
         architecture_document=architecture_document,
+        wall_evidence_by_page=wall_evidence_by_page,
     )
 
 

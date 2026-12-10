@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Manual intake separate-inventory coverage",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "intake_request_sha256",
+    "candidate_model_sha256",
+    "strict",
+    "coverage",
+    "source_authentication",
+    "registration",
+    "applied_to_original",
+    "limitations",
+    "missing_intake_ids",
+    "unresolved_intake_ids",
+    "inventory_independence"
+  ],
+  "properties": {
+    "version": {
+      "const": "manual-intake-independent-coverage-v1"
+    },
+    "intake_request_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "candidate_model_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "strict": {
+      "type": "boolean"
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "source_sha256",
+        "inventory_sha256",
+        "model_sha256",
+        "rows"
+      ],
+      "properties": {
+        "version": {
+          "const": "1.0.0"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "inventory_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "model_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2000,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source_id",
+                  "status",
+                  "canonical_ids"
+                ],
+                "properties": {
+                  "source_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "status": {
+                    "const": "mapped"
+                  },
+                  "canonical_ids": {
+                    "type": "array",
+                    "minItems": 1,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source_id",
+                  "status"
+                ],
+                "properties": {
+                  "source_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "status": {
+                    "const": "unresolved"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "source_authentication": {
+      "const": "not_verified"
+    },
+    "registration": {
+      "const": "not_verified"
+    },
+    "applied_to_original": {
+      "const": false
+    },
+    "limitations": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "const": "The inventory is separately supplied by the caller; its independence and completeness are not verified."
+        },
+        {
+          "const": "The source is hashed, not parsed; the hash identifies bytes read, not later path contents."
+        },
+        {
+          "const": "Mappings come from explicit manual intake, not independently verified source observations."
+        },
+        {
+          "const": "No source authenticity, registration, field conditions, electrical design or code compliance is verified."
+        },
+        {
+          "const": "This report covers the intake candidate only; later model changes require a new audit."
+        }
+      ],
+      "minItems": 5,
+      "maxItems": 5,
+      "items": false
+    },
+    "missing_intake_ids": {
+      "type": "array",
+      "maxItems": 2000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    },
+    "unresolved_intake_ids": {
+      "type": "array",
+      "maxItems": 2000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    },
+    "inventory_independence": {
+      "const": "caller_supplied_not_verified"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "strict": {
+            "const": true
+          }
+        },
+        "required": [
+          "strict"
+        ]
+      },
+      "then": {
+        "properties": {
+          "coverage": {
+            "properties": {
+              "rows": {
+                "items": {
+                  "not": {
+                    "properties": {
+                      "status": {
+                        "const": "unresolved"
+                      }
+                    },
+                    "required": [
+                      "status"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "missing_intake_ids": {
+            "maxItems": 0
+          },
+          "unresolved_intake_ids": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ]
+}

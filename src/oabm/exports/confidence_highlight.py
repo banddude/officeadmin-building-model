@@ -116,6 +116,8 @@ def export_confidence_highlighted_glb(
     dimmed_color: tuple[float, float, float] = (0.62, 0.62, 0.62),
     evidence: Sequence[EvidenceReference] = (),
     panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+    schedule_count_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+    assembly_quantity_crosschecks: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[Path, ConfidenceReviewManifest, dict[str, Any]]:
     """Export a 3D GLB with unsure review items highlighted and return its binding."""
     manifest = build_confidence_review(
@@ -123,6 +125,8 @@ def export_confidence_highlighted_glb(
         config,
         evidence=evidence,
         panel_schedule_crosschecks=panel_schedule_crosschecks,
+        schedule_count_crosschecks=schedule_count_crosschecks,
+        assembly_quantity_crosschecks=assembly_quantity_crosschecks,
     )
     gltf_options = build_confidence_highlight_glb_options(
         model,

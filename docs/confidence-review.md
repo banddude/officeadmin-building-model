@@ -103,10 +103,12 @@ and after, and building the manifest twice gives identical bytes.
 ## Limits
 
 This is a review surface, not a completeness claim: it does not implement
-importer self-checks, crop extraction, price-at-risk, bid pricing, a
-production viewer, or OA integration, and it does not detect every kind
-of uncertainty — only the ones the canonical signals above can support.
-The parents #241/#227 stay open for those.
+importer self-checks, crop extraction, bid pricing, a production viewer,
+or OA integration, and it does not detect every kind of uncertainty — only
+the ones the canonical signals above can support. The parents #241/#227
+stay open for those. See [price at risk](price-at-risk.md) for an opt-in
+priced takeoff that reports how much of the total rests on review-listed
+lines.
 
 ## Opt-in physical-route review
 

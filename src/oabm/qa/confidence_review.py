@@ -1060,6 +1060,82 @@ def _panel_schedule_crosscheck_items(
     return items
 
 
+
+
+def _schedule_count_crosscheck_items(
+    model: BuildingModel,
+    crosschecks: Sequence[Mapping[str, Any]] | None,
+    crops_by_entity: Mapping[str, tuple[dict[str, Any], ...]],
+    collections: Mapping[str, tuple[Entity, ...]],
+) -> list[ReviewItem]:
+    if crosschecks is None:
+        return []
+    if isinstance(crosschecks, (str, bytes, Mapping)) or not isinstance(crosschecks, Sequence):
+        raise ValueError("schedule_count_crosschecks must be a sequence of crosscheck mappings")
+    entity_lookup = {
+        entity.id: entity
+        for entities in collections.values()
+        for entity in entities
+    }
+    expected_sha = hashlib.sha256(model.to_json(indent=None).encode("utf-8")).hexdigest()
+    items: list[ReviewItem] = []
+    seen_ids: set[str] = set()
+    for doc in crosschecks:
+        if not isinstance(doc, Mapping):
+            raise ValueError("each schedule count crosscheck must be a mapping")
+        if doc.get("version") != "schedule-count-crosscheck-v1":
+            raise ValueError("unsupported schedule count crosscheck version")
+        if doc.get("model_id") != model.model_id:
+            raise ValueError("schedule count crosscheck model_id does not match canonical model")
+        if doc.get("model_sha256") != expected_sha:
+            raise ValueError("stale schedule count crosscheck: model_sha256 mismatch")
+        source_id = str(doc.get("source_id") or "")
+        schedule_kind = str(doc.get("schedule_kind") or "")
+        disagreements = doc.get("disagreements")
+        if not isinstance(disagreements, Sequence) or isinstance(disagreements, (str, bytes)):
+            raise ValueError("schedule count crosscheck disagreements must be a sequence")
+        for dis in disagreements:
+            if not isinstance(dis, Mapping):
+                raise ValueError("each schedule count disagreement must be a mapping")
+            item_type = str(dis.get("item_type") or "")
+            raw_ids = dis.get("entity_ids") or ()
+            if not isinstance(raw_ids, Sequence) or isinstance(raw_ids, (str, bytes)):
+                raise ValueError("schedule count disagreement entity_ids must be a sequence")
+            entity_ids = tuple(sorted(str(eid) for eid in raw_ids))
+            for eid in entity_ids:
+                if eid not in entity_lookup:
+                    raise ValueError(f"schedule count crosscheck references unknown entity {eid!r}")
+            provenance = tuple(
+                record
+                for eid in entity_ids
+                for record in _provenance_payload(entity_lookup[eid].provenance, eid)
+            )
+            crops = tuple(
+                crop
+                for eid in entity_ids
+                for crop in crops_by_entity.get(eid, ())
+            )
+            sig = hashlib.sha256(
+                f"{source_id}|{schedule_kind}|{item_type}|{dis.get('model_count')}|{dis.get('expected_count')}".encode("utf-8")
+            ).hexdigest()[:12]
+            item_id = f"review:crosscheck:schedule_count:{schedule_kind}:{item_type}:{sig}"
+            if item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            detail = str(dis.get("detail") or f"{schedule_kind} count mismatch for {item_type}")
+            items.append(ReviewItem(
+                item_id=item_id,
+                entity_kind="schedule_count_crosscheck",
+                entity_ids=entity_ids,
+                reasons=(f"schedule_count_mismatch_{schedule_kind}",),
+                detail=detail,
+                confidence=None,
+                provenance=provenance,
+                crops=crops,
+            ))
+    return items
+
+
 def build_confidence_review(
     model: BuildingModel,
     config: ReviewConfig,
@@ -1068,6 +1144,7 @@ def build_confidence_review(
     physical_routes: bool = False,
     building_assemblies: bool = False,
     panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+    schedule_count_crosschecks: Sequence[Mapping[str, Any]] | None = None,
 ) -> ConfidenceReviewManifest:
     """Build the deterministic review manifest for ``model``.
 
@@ -1186,6 +1263,9 @@ def build_confidence_review(
     ))
     items.extend(_panel_schedule_crosscheck_items(
         model, panel_schedule_crosschecks, crops_by_entity, collections,
+    ))
+    items.extend(_schedule_count_crosscheck_items(
+        model, schedule_count_crosschecks, crops_by_entity, collections,
     ))
     items.sort(key=lambda item: item.item_id)
     return ConfidenceReviewManifest(

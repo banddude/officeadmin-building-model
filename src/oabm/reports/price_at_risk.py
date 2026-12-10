@@ -171,17 +171,15 @@ def _line_reasons(basis, threshold, flagged_entities):
     return reasons
 
 
-def _prepared(model, config, panel_schedule_crosschecks=None):
+def _prepared(model, config, panel_schedule_crosschecks=None, schedule_count_crosschecks=None):
     config, threshold_policy = _review_config(config)
     canonical, text = _snapshot(model)
-    if panel_schedule_crosschecks is None:
-        manifest = build_confidence_review(canonical, config)
-    else:
-        manifest = build_confidence_review(
-            canonical,
-            config,
-            panel_schedule_crosschecks=panel_schedule_crosschecks,
-        )
+    review_kwargs = {}
+    if panel_schedule_crosschecks is not None:
+        review_kwargs["panel_schedule_crosschecks"] = panel_schedule_crosschecks
+    if schedule_count_crosschecks is not None:
+        review_kwargs["schedule_count_crosschecks"] = schedule_count_crosschecks
+    manifest = build_confidence_review(canonical, config, **review_kwargs)
     takeoff = extract_quantities(canonical)
 
     flagged_direct = {}
@@ -267,9 +265,15 @@ def prepare_price_at_risk(
     *,
     config: ReviewConfig | ResolvedThreshold,
     panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+    schedule_count_crosschecks: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict:
     """Inventory takeoff lines with their review exposure for external pricing."""
-    return _prepared(model, config, panel_schedule_crosschecks=panel_schedule_crosschecks)
+    return _prepared(
+        model,
+        config,
+        panel_schedule_crosschecks=panel_schedule_crosschecks,
+        schedule_count_crosschecks=schedule_count_crosschecks,
+    )
 
 
 def _validated_entries(request, inventory):
@@ -316,6 +320,7 @@ def price_takeoff_at_risk(
     request,
     strict=False,
     panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+    schedule_count_crosschecks: Sequence[Mapping[str, Any]] | None = None,
 ):
     """Price explicit takeoff decisions and report the amount resting on unsure lines.
 
@@ -339,6 +344,7 @@ def price_takeoff_at_risk(
         model,
         config,
         panel_schedule_crosschecks=panel_schedule_crosschecks,
+        schedule_count_crosschecks=schedule_count_crosschecks,
     )
     if _json(request["binding"]) != _json(prepared["binding"]):
         raise ContractError("stale price at risk snapshot binding")
@@ -408,6 +414,7 @@ def validate_price_at_risk(
     request,
     report,
     panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+    schedule_count_crosschecks: Sequence[Mapping[str, Any]] | None = None,
 ):
     """Recompute every binding, decision and cent amount from current inputs."""
     actual = _bounded(report, "price at risk report")
@@ -419,6 +426,7 @@ def validate_price_at_risk(
         request=request,
         strict=actual["strict"],
         panel_schedule_crosschecks=panel_schedule_crosschecks,
+        schedule_count_crosschecks=schedule_count_crosschecks,
     )
     if _json(actual) != _json(expected):
         raise ContractError("price at risk report does not match current inputs")

@@ -39,6 +39,11 @@ from .plan_crops import (
     SkippedPlanCrop,
     render_review_plan_crops,
 )
+from .schedule_count_crosscheck import (
+    ALLOWED_SCHEDULE_KINDS,
+    SCHEDULE_COUNT_CROSSCHECK_VERSION,
+    crosscheck_schedule_counts,
+)
 from .takeoff_comparison import (
     compare_counts,
     compare_with_references,
@@ -68,6 +73,9 @@ __all__ = [
     "RenderedPlanCrop",
     "SkippedPlanCrop",
     "render_review_plan_crops",
+    "ALLOWED_SCHEDULE_KINDS",
+    "SCHEDULE_COUNT_CROSSCHECK_VERSION",
+    "crosscheck_schedule_counts",
     "REVIEW_VERSION",
     "REVISION_DIFF_VERSION",
     "RevisionDiff",

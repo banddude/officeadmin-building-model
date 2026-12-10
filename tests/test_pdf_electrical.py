@@ -3335,6 +3335,33 @@ def test_malformed_circuit_list_fails_closed_instead_of_resolving_prefix(
     assert all(row.get("circuit_numbers") != [1] for row in misses)
 
 
+@pytest.mark.parametrize("annotation", ["LP-1/3", "LP-1&3", "LP-1-3"])
+def test_unparsed_circuit_list_separator_fails_closed_instead_of_dropping_circuits(
+    tmp_path: Path,
+    annotation: str,
+) -> None:
+    """``LP-1/3`` names circuits 1 and 3; resolving only circuit 1 drops 3."""
+    model = _circuit_probe_model(
+        tmp_path / "separator-circuit-list.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP 120/208V 3PH) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (EVSE-1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"180 450 m 300 450 l S\n"
+        b"294 446 m 300 450 l 294 454 l S\n"
+        b"BT /F1 9 Tf 1 0 0 1 305 452 Tm (" + annotation.encode() + b") Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (1 RECEPTACLE LOAD) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 495 Tm (3 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:issue72-separator-circuit-list",
+    )
+
+    assert model.circuits == ()
+    assert model.ports == ()
+    misses = model.attributes["pdf_electrical"]["unresolved_circuits"]
+    assert any(row.get("reason_code") == "unparseable_circuit_list" for row in misses)
+    assert all(row.get("circuit_numbers") != [1] for row in misses)
+
+
 def test_homerun_reaching_a_device_without_an_annotation_reports_no_panel_token(
     tmp_path: Path,
 ) -> None:

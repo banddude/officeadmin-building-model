@@ -32,9 +32,11 @@ Rules:
 - The review threshold is always an explicit `ReviewConfig`; the binding
   carries it, so a request prepared at another threshold is refused.
 - A line is at risk when any contributing entity is on the review list, when
-  an entity that supplies its product or rule basis is (a support assembly,
-  its interfaces and selection outcome; a fitting selection, its interfaces
-  and outcome; a raceway or box selection outcome), or when the line's own confidence or any of its provenance
+  a linked shaping or selection entity carries a review finding beyond a plain
+  `unmeasured_entities` notice (its level or host, its owned or connected
+  ports and circuits, a support assembly/interfaces/selection outcome, a
+  fitting selection/interfaces/outcome, or a resolved or unresolved raceway,
+  box, fitting, or support selection outcome), or when the line's own confidence or any of its provenance
   records is below the threshold or it has no provenance. The whole line
   amount counts; it is never prorated.
 - A line of confident, inferred-only entities is not at risk; the review list

@@ -76,17 +76,30 @@ def _line_quantity(value):
 
 def _supporting_entities(model):
     supporting = {}
+
+    def link(source_id, target_id):
+        if source_id is not None and target_id is not None:
+            supporting.setdefault(source_id, set()).add(target_id)
+
     outcomes_by_assembly = {}
     for outcome in model.support_selection_outcomes:
         if outcome.selected_assembly_id is not None:
             outcomes_by_assembly.setdefault(outcome.selected_assembly_id, set()).add(outcome.id)
+        else:
+            for supported_id in outcome.supported_object_ids:
+                link(supported_id, outcome.id)
+    assembly_level = {
+        assembly.id: assembly.level_id for assembly in model.support_assemblies
+    }
     for component in model.support_components:
         linked = supporting.setdefault(component.id, set())
         linked.add(component.assembly_id)
         linked.update(outcomes_by_assembly.get(component.assembly_id, ()))
+        link(component.id, component.level_id)
+        link(component.id, assembly_level.get(component.assembly_id))
     for interface in model.support_interfaces:
         for component_id in interface.component_ids:
-            supporting.setdefault(component_id, set()).add(interface.id)
+            link(component_id, interface.id)
     interfaces_by_selection = {}
     for interface in model.fitting_interfaces:
         interfaces_by_selection.setdefault(interface.selection_id, set()).add(interface.id)
@@ -95,17 +108,52 @@ def _supporting_entities(model):
         linked.add(selection.id)
         linked.update(interfaces_by_selection.get(selection.id, ()))
     for outcome in model.fitting_selection_outcomes:
-        if outcome.fitting_id is not None:
-            supporting.setdefault(outcome.fitting_id, set()).add(outcome.id)
+        link(outcome.fitting_id, outcome.id)
+        if outcome.fitting_id is None:
+            link(outcome.route_id, outcome.id)
     for outcome in model.raceway_selection_outcomes:
-        if outcome.selected_selection_id is not None:
-            supporting.setdefault(outcome.selected_selection_id, set()).add(outcome.id)
+        link(outcome.selected_selection_id, outcome.id)
+        link(outcome.route_id, outcome.id)
     for outcome in model.box_selection_outcomes:
-        if outcome.selected_box_id is not None:
-            supporting.setdefault(outcome.selected_box_id, set()).add(outcome.id)
+        link(outcome.selected_box_id, outcome.id)
+        if outcome.selected_box_id is None:
+            for occupant_id in outcome.occupant_ids:
+                link(occupant_id, outcome.id)
+    for collection in (
+        model.electrical_devices,
+        model.electrical_equipment,
+        model.electrical_boxes,
+    ):
+        for entity in collection:
+            link(entity.id, entity.level_id)
+            link(entity.id, entity.host_id)
+    for collection in (model.walls, model.spaces, model.slabs, model.ceilings):
+        for entity in collection:
+            link(entity.id, entity.level_id)
+    for opening in model.openings:
+        link(opening.id, opening.host_id)
+    port_owner = {}
+    for port in model.ports:
+        port_owner[port.id] = port.owner_id
+        link(port.owner_id, port.id)
+    circuit_by_id = {circuit.id: circuit for circuit in model.circuits}
+    for circuit in model.circuits:
+        for route_id in circuit.route_ids:
+            link(route_id, circuit.id)
+        for port_id in (circuit.source_port_id, *circuit.load_port_ids):
+            if port_id is not None:
+                link(port_owner.get(port_id), circuit.id)
+    for route in model.routes:
+        link(route.id, getattr(route, "start_port_id", None))
+        link(route.id, getattr(route, "end_port_id", None))
     for conductor in model.conductors:
         if conductor.circuit_id is not None:
-            supporting.setdefault(conductor.id, set()).add(conductor.circuit_id)
+            link(conductor.id, conductor.circuit_id)
+            circuit = circuit_by_id.get(conductor.circuit_id)
+            if circuit is not None:
+                link(conductor.id, circuit.source_port_id)
+                for port_id in circuit.load_port_ids:
+                    link(conductor.id, port_id)
     return supporting
 
 
@@ -136,13 +184,17 @@ def _prepared(model, config, panel_schedule_crosschecks=None):
         )
     takeoff = extract_quantities(canonical)
 
-    flagged = {}
+    flagged_direct = {}
+    flagged_supporting = {}
     model_wide = []
     for item in manifest.items:
         if not item.entity_ids:
             model_wide.append(item.item_id)
+        unmeasured_only = item.reasons == ("quantity_warning_unmeasured_entities",)
         for entity_id in item.entity_ids:
-            flagged.setdefault(entity_id, set()).add(item.item_id)
+            flagged_direct.setdefault(entity_id, set()).add(item.item_id)
+            if not unmeasured_only:
+                flagged_supporting.setdefault(entity_id, set()).add(item.item_id)
 
     supporting = _supporting_entities(canonical)
     threshold = config.confidence_threshold
@@ -157,11 +209,23 @@ def _prepared(model, config, panel_schedule_crosschecks=None):
             raise ContractError("ambiguous takeoff line identity")
         seen.add(line_id)
         quantity = _line_quantity(item.quantity)
-        sources = set(item.source_entity_ids)
-        for source in item.source_entity_ids:
-            sources.update(supporting.get(source, ()))
-        flagged_entities = sorted(entity for entity in sources if entity in flagged)
-        review_ids = sorted({review for entity in flagged_entities for review in flagged[entity]})
+        direct_sources = set(item.source_entity_ids)
+        supporting_sources = set()
+        for source in direct_sources:
+            supporting_sources.update(supporting.get(source, ()))
+        supporting_sources.difference_update(direct_sources)
+        flagged_entities_set = set()
+        review_ids_set = set()
+        for entity in direct_sources:
+            if entity in flagged_direct:
+                flagged_entities_set.add(entity)
+                review_ids_set.update(flagged_direct[entity])
+        for entity in supporting_sources:
+            if entity in flagged_supporting:
+                flagged_entities_set.add(entity)
+                review_ids_set.update(flagged_supporting[entity])
+        flagged_entities = sorted(flagged_entities_set)
+        review_ids = sorted(review_ids_set)
         covered.update(review_ids)
         reasons = _line_reasons(basis, threshold, flagged_entities)
         budget_rows.append({

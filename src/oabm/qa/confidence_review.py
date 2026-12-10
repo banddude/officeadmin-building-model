@@ -544,6 +544,35 @@ class ReviewItem:
         )
 
 
+
+def _validated_threshold_policy(policy: Any, threshold: float) -> dict[str, Any]:
+    from .review_threshold_policy import ThresholdLayer
+
+    if not isinstance(policy, Mapping):
+        raise ValueError("manifest threshold_policy must be a JSON object")
+    expected_keys = {"policy_id", "config", "source"}
+    unknown = set(policy) - expected_keys
+    if unknown:
+        raise ValueError(f"unknown manifest threshold_policy keys: {sorted(unknown)}")
+    missing = expected_keys - set(policy)
+    if missing:
+        raise ValueError(f"manifest threshold_policy missing keys: {sorted(missing)}")
+    policy_id = policy["policy_id"]
+    if not isinstance(policy_id, str) or not policy_id.strip():
+        raise ValueError("manifest threshold_policy policy_id must be a non-empty string")
+    cfg = ReviewConfig.from_dict(policy["config"])
+    layer = ThresholdLayer.from_dict(policy["source"])
+    if cfg.confidence_threshold != threshold or layer.confidence_threshold != threshold:
+        raise ValueError(
+            "manifest threshold_policy confidence_threshold contradicts manifest confidence_threshold"
+        )
+    return {
+        "policy_id": policy_id,
+        "config": cfg.to_dict(),
+        "source": layer.to_dict(),
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class ConfidenceReviewManifest:
     """The full review output for one model, portable and deterministic."""
@@ -553,6 +582,8 @@ class ConfidenceReviewManifest:
     items: tuple[ReviewItem, ...]
     #: Entity collections that were actually scanned, sorted by name.
     collections: tuple[str, ...]
+    #: Optional company/job threshold policy provenance when built from ResolvedThreshold.
+    threshold_policy: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.model_id, str) or not self.model_id:
@@ -581,9 +612,15 @@ class ConfidenceReviewManifest:
         if len(set(item_ids)) != len(item_ids):
             duplicates = sorted({i for i in item_ids if item_ids.count(i) > 1})
             raise ValueError(f"manifest contains duplicate item ids: {duplicates}")
+        if self.threshold_policy is not None:
+            object.__setattr__(
+                self,
+                "threshold_policy",
+                _validated_threshold_policy(self.threshold_policy, self.confidence_threshold),
+            )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "kind": _MANIFEST_KIND,
             "version": REVIEW_VERSION,
             "model_id": self.model_id,
@@ -591,6 +628,13 @@ class ConfidenceReviewManifest:
             "collections": list(self.collections),
             "items": [item.to_dict() for item in self.items],
         }
+        if self.threshold_policy is not None:
+            payload["threshold_policy"] = {
+                "policy_id": self.threshold_policy["policy_id"],
+                "config": dict(self.threshold_policy["config"]),
+                "source": dict(self.threshold_policy["source"]),
+            }
+        return payload
 
     def to_json(self, *, indent: int | None = None) -> str:
         return json.dumps(self.to_dict(), indent=indent, sort_keys=True, allow_nan=False)
@@ -602,7 +646,13 @@ class ConfidenceReviewManifest:
         if not isinstance(document, Mapping):
             raise ValueError("confidence review manifest must be a JSON object")
         unknown = set(document) - {
-            "kind", "version", "model_id", "confidence_threshold", "collections", "items",
+            "kind",
+            "version",
+            "model_id",
+            "confidence_threshold",
+            "collections",
+            "items",
+            "threshold_policy",
         }
         if unknown:
             raise ValueError(f"unknown manifest keys: {sorted(unknown)}")
@@ -626,11 +676,15 @@ class ConfidenceReviewManifest:
         if not isinstance(document.get("items"), list):
             raise ValueError("manifest items must be a list")
         items = tuple(ReviewItem.from_dict(entry) for entry in document["items"])
+        threshold_policy = document.get("threshold_policy")
+        if "threshold_policy" in document and threshold_policy is None:
+            raise ValueError("manifest threshold_policy must be a JSON object")
         return cls(
             model_id=document["model_id"],
             confidence_threshold=threshold,
             items=items,
             collections=tuple(document["collections"]),
+            threshold_policy=threshold_policy,
         )
 
 
@@ -1054,8 +1108,14 @@ def build_confidence_review(
     if physical:
         # Validate physical cross-references before joining caller evidence.
         validate_model(model)
-    if not isinstance(config, ReviewConfig):
-        raise TypeError("config must be a ReviewConfig")
+    from .review_threshold_policy import ResolvedThreshold
+
+    threshold_policy: dict[str, Any] | None = None
+    if isinstance(config, ResolvedThreshold):
+        threshold_policy = config.to_dict()
+        config = config.config
+    elif not isinstance(config, ReviewConfig):
+        raise TypeError("config must be a ReviewConfig or ResolvedThreshold")
     if type(building_assemblies) is not bool:
         raise ValueError("building_assemblies must be a boolean")
     if not building_assemblies:
@@ -1133,4 +1193,5 @@ def build_confidence_review(
         confidence_threshold=threshold,
         items=tuple(items),
         collections=tuple(sorted(collections)),
+        threshold_policy=threshold_policy,
     )

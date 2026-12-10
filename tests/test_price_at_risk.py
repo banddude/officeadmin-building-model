@@ -374,3 +374,139 @@ def test_price_at_risk_rejects_stale_threshold_policy_binding():
 
     with pytest.raises(ContractError, match="stale price at risk snapshot binding"):
         validate_price_at_risk(building, config=ReviewConfig(confidence_threshold=0.75), request=request, report=report)
+
+
+
+def test_panel_schedule_crosscheck_marks_panel_and_conductor_lines_at_risk(tmp_path):
+    from oabm.model import Conductor, Polyline3D, Route
+    from oabm.reports.panel_schedule_crosscheck import crosscheck_panel_schedule
+    from test_panel_schedule_crosscheck import request_for as crosscheck_request_for, source_row, without_duplicate
+    from test_panel_schedule_report import two_panels
+
+    base = without_duplicate(two_panels.__wrapped__())
+    circuit_a = next(c for c in base.circuits if c.id == "circuit:a")
+    ports_by_id = {p.id: p for p in base.ports}
+    prov = circuit_a.provenance
+    route = Route(
+        id="route:circuit-a",
+        route_type="conduit",
+        start_port_id=circuit_a.source_port_id,
+        end_port_id=circuit_a.load_port_ids[0],
+        centerline=Polyline3D(points=(ports_by_id[circuit_a.source_port_id].pose.position, ports_by_id[circuit_a.load_port_ids[0]].pose.position)),
+        nominal_diameter_m=0.021,
+        confidence=0.95,
+        provenance=prov,
+    )
+    building = replace(
+        base,
+        routes=(*base.routes, route),
+        conductors=(
+            *base.conductors,
+            Conductor(
+                id="cond:circuit-a",
+                circuit_id="circuit:a",
+                role="hot",
+                material="copper",
+                size="12 AWG",
+                count=2,
+                insulation="THHN",
+                route_ids=(route.id,),
+                confidence=0.95,
+                provenance=prov,
+            ),
+        ),
+    )
+    source, crosscheck_req = crosscheck_request_for(
+        building,
+        tmp_path,
+        rows=[source_row("item:one", "1", 250, poles=2, voltage=240, phase="single")],
+    )
+    crosscheck = crosscheck_panel_schedule(
+        building,
+        source_path=source,
+        request=crosscheck_req,
+        strict=False,
+    )
+
+    low_threshold = ReviewConfig(confidence_threshold=0.5)
+    clean_inv = prepare_price_at_risk(building, config=low_threshold)
+    clean_conductor = next(
+        row for row in clean_inv["lines"]
+        if "cond:circuit-a" in row["line"]["source_entity_ids"]
+    )
+    assert not any(
+        item_id.startswith("review:crosscheck:") for item_id in clean_conductor["review_item_ids"]
+    )
+    panel_id = crosscheck["panel_id"]
+    clean_panel = next(
+        row for row in clean_inv["lines"]
+        if panel_id in row["line"]["source_entity_ids"]
+    )
+    assert clean_panel["at_risk"] is False
+
+    flagged_inv = prepare_price_at_risk(
+        building,
+        config=low_threshold,
+        panel_schedule_crosschecks=[crosscheck],
+    )
+    flagged_panel = next(
+        row for row in flagged_inv["lines"]
+        if panel_id in row["line"]["source_entity_ids"]
+    )
+    assert flagged_panel["at_risk"] is True
+    assert panel_id in flagged_panel["flagged_entity_ids"]
+    assert any(
+        item_id.startswith("review:crosscheck:") for item_id in flagged_panel["review_item_ids"]
+    )
+    flagged_conductor = next(
+        row for row in flagged_inv["lines"]
+        if "cond:circuit-a" in row["line"]["source_entity_ids"]
+    )
+    assert flagged_conductor["at_risk"] is True
+    assert "circuit:a" in flagged_conductor["flagged_entity_ids"]
+    assert any(item_id.startswith("review:crosscheck:") for item_id in flagged_conductor["review_item_ids"])
+
+    request = {
+        "version": flagged_inv["version"],
+        "binding": flagged_inv["binding"],
+        "currency": "USD",
+        "entries": [
+            {
+                "line_id": row["line_id"],
+                "line_sha256": row["line_sha256"],
+                "disposition": "price",
+                "unit": row["line"]["unit"],
+                "unit_price_cents": 1000,
+                "rate_reference": "cat-1",
+                "rate_revision": "r1",
+            }
+            for row in flagged_inv["lines"]
+        ],
+    }
+    report = price_takeoff_at_risk(
+        building,
+        config=low_threshold,
+        request=request,
+        strict=True,
+        panel_schedule_crosschecks=[crosscheck],
+    )
+    assert flagged_conductor["line_id"] in report["priced_at_risk_line_ids"]
+    assert report["priced_at_risk_cents"] > 0
+    assert (
+        validate_price_at_risk(
+            building,
+            config=low_threshold,
+            request=request,
+            report=report,
+            panel_schedule_crosschecks=[crosscheck],
+        )
+        == report
+    )
+
+    with pytest.raises(ContractError, match="stale price at risk snapshot binding"):
+        validate_price_at_risk(
+            building,
+            config=low_threshold,
+            request=request,
+            report=report,
+        )

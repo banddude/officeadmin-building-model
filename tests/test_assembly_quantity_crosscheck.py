@@ -157,3 +157,102 @@ def test_invalid_inputs_fail_closed() -> None:
                 {"item_type": "evse", "unit": "each", "expected_quantity": 2},
             ],
         )
+
+
+def test_assembly_crosscheck_wires_into_review_price_at_risk_and_3d(tmp_path: Path) -> None:
+    from oabm.exports import export_confidence_highlighted_glb
+    from oabm.qa import ReviewConfig, build_confidence_review
+    from oabm.reports.price_at_risk import (
+        VERSION as PRICE_AT_RISK_VERSION,
+        prepare_price_at_risk,
+        price_takeoff_at_risk,
+        validate_price_at_risk,
+    )
+
+    model = _routed_garage()
+    check = crosscheck_assembly_quantities(
+        model,
+        source_id="asm-spec-wired",
+        expected_quantities=[
+            {
+                "assembly_id": "asm:evse-drop",
+                "item_type": "evse",
+                "unit": "each",
+                "expected_quantity": 2,
+            },
+            {
+                "assembly_id": "asm:lighting",
+                "item_type": "luminaire",
+                "unit": "each",
+                "expected_quantity": 3,
+            },
+        ],
+    )
+    config = ReviewConfig(confidence_threshold=0.0)
+    manifest = build_confidence_review(
+        model,
+        config,
+        assembly_quantity_crosschecks=[check],
+    )
+    asm_items = [
+        item for item in manifest.items if item.entity_kind == "assembly_quantity_crosscheck"
+    ]
+    assert len(asm_items) == 2
+
+    prepared = prepare_price_at_risk(
+        model,
+        config=config,
+        assembly_quantity_crosschecks=[check],
+    )
+    evse_rows = [
+        row for row in prepared["lines"] if "device:evse" in row["line"]["source_entity_ids"]
+    ]
+    assert evse_rows and all(row["at_risk"] is True for row in evse_rows)
+    missing_item = next(item for item in asm_items if item.entity_ids == ())
+    assert missing_item.item_id in prepared["model_wide_review_item_ids"]
+
+    request = {
+        "version": PRICE_AT_RISK_VERSION,
+        "binding": prepared["binding"],
+        "currency": "USD",
+        "entries": [
+            {
+                "line_id": row["line_id"],
+                "line_sha256": row["line_sha256"],
+                "disposition": "price",
+                "unit": row["line"]["unit"],
+                "unit_price_cents": 12000,
+                "rate_reference": "synthetic-rate",
+                "rate_revision": "1",
+            }
+            for row in prepared["lines"]
+        ],
+    }
+    report = price_takeoff_at_risk(
+        model,
+        config=config,
+        request=request,
+        assembly_quantity_crosschecks=[check],
+    )
+    assert report["priced_at_risk_cents"] >= 12000 * len(evse_rows)
+    assert validate_price_at_risk(
+        model,
+        config=config,
+        request=request,
+        report=report,
+        assembly_quantity_crosschecks=[check],
+    ) == report
+
+    glb_path, glb_manifest, gltf_opts = export_confidence_highlighted_glb(
+        model,
+        tmp_path / "asm_unsure.glb",
+        config=config,
+        assembly_quantity_crosschecks=[check],
+    )
+    assert glb_path.exists() and glb_path.stat().st_size > 0
+    assert "device:evse" in gltf_opts["emphasized_ids"]
+    assert len(glb_manifest.items) == len(manifest.items)
+
+    stale = {**check, "model_sha256": "0" * 64}
+    with pytest.raises(ValueError, match="model_sha256"):
+        build_confidence_review(model, config, assembly_quantity_crosschecks=[stale])

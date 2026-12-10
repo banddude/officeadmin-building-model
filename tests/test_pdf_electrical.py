@@ -7831,7 +7831,6 @@ def test_shx_box_lookup_stays_indexed_at_scale() -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, reason="track 6 tag stripping; see PR body overlap notes")
 def test_tag_letters_touching_a_recessed_light_do_not_retype_it(
     tmp_path: Path,
 ) -> None:

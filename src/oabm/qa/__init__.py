@@ -26,6 +26,12 @@ from .confidence_review import (
     REVIEW_VERSION,
     build_confidence_review,
 )
+from .review_threshold_policy import (
+    THRESHOLD_POLICY_VERSION,
+    ResolvedThreshold,
+    ThresholdLayer,
+    ThresholdPolicy,
+)
 from .takeoff_comparison import (
     compare_counts,
     compare_with_references,
@@ -35,6 +41,10 @@ from .takeoff_comparison import (
 )
 
 __all__ = [
+    "THRESHOLD_POLICY_VERSION",
+    "ResolvedThreshold",
+    "ThresholdLayer",
+    "ThresholdPolicy",
     "ConfidenceReviewManifest",
     "GoldenCase",
     "GoldenFixtureError",

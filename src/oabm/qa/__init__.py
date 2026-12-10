@@ -32,6 +32,13 @@ from .review_threshold_policy import (
     ThresholdLayer,
     ThresholdPolicy,
 )
+from .plan_crops import (
+    PLAN_CROP_VERSION,
+    PlanCropBundle,
+    RenderedPlanCrop,
+    SkippedPlanCrop,
+    render_review_plan_crops,
+)
 from .takeoff_comparison import (
     compare_counts,
     compare_with_references,
@@ -56,6 +63,11 @@ __all__ = [
     "iter_entities",
     "load_golden_cases",
     "load_golden_model",
+    "PLAN_CROP_VERSION",
+    "PlanCropBundle",
+    "RenderedPlanCrop",
+    "SkippedPlanCrop",
+    "render_review_plan_crops",
     "REVIEW_VERSION",
     "REVISION_DIFF_VERSION",
     "RevisionDiff",

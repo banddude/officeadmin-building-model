@@ -30,6 +30,7 @@ import re
 
 from oabm.model import BuildingModel, ContractError
 from oabm.qa.confidence_review import ReviewConfig, build_confidence_review
+from oabm.qa.review_threshold_policy import ResolvedThreshold
 from oabm.quantities import extract_quantities
 from oabm.reports.physical_routes import _snapshot
 from oabm.reports.revision_pricing import (
@@ -56,9 +57,13 @@ _FLAGGED_ENTITY = "review_listed_entity"
 
 
 def _review_config(config):
-    if not isinstance(config, ReviewConfig):
-        raise ContractError("price at risk requires an explicit ReviewConfig threshold")
-    return config
+    if isinstance(config, ResolvedThreshold):
+        return config.config, config.to_dict()
+    if isinstance(config, ReviewConfig):
+        return config, None
+    raise ContractError(
+        "price at risk requires an explicit ReviewConfig or ResolvedThreshold"
+    )
 
 
 def _line_quantity(value):
@@ -114,7 +119,7 @@ def _line_reasons(basis, threshold, flagged_entities):
 
 
 def _prepared(model, config):
-    config = _review_config(config)
+    config, threshold_policy = _review_config(config)
     canonical, text = _snapshot(model)
     manifest = build_confidence_review(canonical, config)
     takeoff = extract_quantities(canonical)
@@ -170,6 +175,8 @@ def _prepared(model, config):
         "takeoff_sha256": _digest(takeoff.to_dict()),
         "confidence_threshold": config.confidence_threshold,
     }
+    if threshold_policy is not None:
+        binding["threshold_policy"] = threshold_policy
     return _bounded({
         "version": VERSION,
         "binding": binding,
@@ -179,7 +186,7 @@ def _prepared(model, config):
     }, "price at risk inventory")
 
 
-def prepare_price_at_risk(model: BuildingModel, *, config: ReviewConfig) -> dict:
+def prepare_price_at_risk(model: BuildingModel, *, config: ReviewConfig | ResolvedThreshold) -> dict:
     """Inventory takeoff lines with their review exposure for external pricing."""
     return _prepared(model, config)
 

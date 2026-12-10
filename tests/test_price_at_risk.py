@@ -286,3 +286,91 @@ def test_unsure_box_selection_outcome_is_linked_to_its_box_line():
     import test_electrical_boxes as boxes
     building = boxes.selected(boxes.base.__wrapped__(), boxes.entry.__wrapped__())
     _assert_linked(_lowered(building, "box_selection_outcomes"), "box_selection_outcomes")
+
+
+def test_price_at_risk_records_company_and_job_threshold_policy_in_binding():
+    from oabm.qa.review_threshold_policy import ThresholdLayer, ThresholdPolicy
+
+    building = model()
+    policy = ThresholdPolicy(
+        policy_id="pol-acme-2026",
+        company=ThresholdLayer(
+            layer="company",
+            confidence_threshold=0.30,
+            actor_id="owner@acme",
+            explanation="Company baseline review threshold",
+        ),
+        jobs=(
+            ThresholdLayer(
+                layer="job",
+                job_id="job-101",
+                confidence_threshold=0.90,
+                actor_id="pm@acme",
+                explanation="Tighten threshold for hospital TI",
+            ),
+        ),
+    )
+    company_resolved = policy.resolve()
+    job_resolved = policy.resolve("job-101")
+
+    company_inv = prepare_price_at_risk(building, config=company_resolved)
+    assert company_inv["binding"]["confidence_threshold"] == 0.30
+    assert company_inv["binding"]["threshold_policy"] == company_resolved.to_dict()
+    assert not line({"rows": company_inv["lines"]}, "receptacle_duplex")["at_risk"]
+
+    job_inv = prepare_price_at_risk(building, config=job_resolved)
+    assert job_inv["binding"]["confidence_threshold"] == 0.90
+    assert job_inv["binding"]["threshold_policy"] == job_resolved.to_dict()
+    assert line({"rows": job_inv["lines"]}, "receptacle_duplex")["at_risk"]
+
+
+def test_price_at_risk_rejects_stale_threshold_policy_binding():
+    from oabm.qa.review_threshold_policy import ThresholdLayer, ThresholdPolicy
+
+    building = model()
+    policy_a = ThresholdPolicy(
+        policy_id="pol-a",
+        company=ThresholdLayer(
+            layer="company",
+            confidence_threshold=0.75,
+            actor_id="alice",
+            explanation="Initial company threshold",
+        ),
+    )
+    policy_b = ThresholdPolicy(
+        policy_id="pol-b",
+        company=ThresholdLayer(
+            layer="company",
+            confidence_threshold=0.75,
+            actor_id="bob",
+            explanation="Updated company threshold",
+        ),
+    )
+    resolved_a = policy_a.resolve()
+    resolved_b = policy_b.resolve()
+    inv = prepare_price_at_risk(building, config=resolved_a)
+    request = {
+        "version": inv["version"],
+        "binding": inv["binding"],
+        "currency": "USD",
+        "entries": [
+            {
+                "line_id": row["line_id"],
+                "line_sha256": row["line_sha256"],
+                "disposition": "price",
+                "unit": row["line"]["unit"],
+                "unit_price_cents": 2500,
+                "rate_reference": "cat-1",
+                "rate_revision": "r1",
+            }
+            for row in inv["lines"]
+        ],
+    }
+    report = price_takeoff_at_risk(building, config=resolved_a, request=request, strict=True)
+    assert validate_price_at_risk(building, config=resolved_a, request=request, report=report) == report
+
+    with pytest.raises(ContractError, match="stale price at risk snapshot binding"):
+        price_takeoff_at_risk(building, config=resolved_b, request=request, strict=True)
+
+    with pytest.raises(ContractError, match="stale price at risk snapshot binding"):
+        validate_price_at_risk(building, config=ReviewConfig(confidence_threshold=0.75), request=request, report=report)

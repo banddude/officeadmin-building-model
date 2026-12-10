@@ -24,9 +24,11 @@ at least one contributing entity on the confidence review list (#273).
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from fractions import Fraction
 import math
 import re
+from typing import Any
 
 from oabm.model import BuildingModel, ContractError
 from oabm.qa.confidence_review import ReviewConfig, build_confidence_review
@@ -101,6 +103,9 @@ def _supporting_entities(model):
     for outcome in model.box_selection_outcomes:
         if outcome.selected_box_id is not None:
             supporting.setdefault(outcome.selected_box_id, set()).add(outcome.id)
+    for conductor in model.conductors:
+        if conductor.circuit_id is not None:
+            supporting.setdefault(conductor.id, set()).add(conductor.circuit_id)
     return supporting
 
 
@@ -118,10 +123,17 @@ def _line_reasons(basis, threshold, flagged_entities):
     return reasons
 
 
-def _prepared(model, config):
+def _prepared(model, config, panel_schedule_crosschecks=None):
     config, threshold_policy = _review_config(config)
     canonical, text = _snapshot(model)
-    manifest = build_confidence_review(canonical, config)
+    if panel_schedule_crosschecks is None:
+        manifest = build_confidence_review(canonical, config)
+    else:
+        manifest = build_confidence_review(
+            canonical,
+            config,
+            panel_schedule_crosschecks=panel_schedule_crosschecks,
+        )
     takeoff = extract_quantities(canonical)
 
     flagged = {}
@@ -186,9 +198,14 @@ def _prepared(model, config):
     }, "price at risk inventory")
 
 
-def prepare_price_at_risk(model: BuildingModel, *, config: ReviewConfig | ResolvedThreshold) -> dict:
+def prepare_price_at_risk(
+    model: BuildingModel,
+    *,
+    config: ReviewConfig | ResolvedThreshold,
+    panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+) -> dict:
     """Inventory takeoff lines with their review exposure for external pricing."""
-    return _prepared(model, config)
+    return _prepared(model, config, panel_schedule_crosschecks=panel_schedule_crosschecks)
 
 
 def _validated_entries(request, inventory):
@@ -228,7 +245,14 @@ def _share(part, whole):
     return {"numerator": exact.numerator, "denominator": exact.denominator}
 
 
-def price_takeoff_at_risk(model, *, config, request, strict=False):
+def price_takeoff_at_risk(
+    model,
+    *,
+    config,
+    request,
+    strict=False,
+    panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+):
     """Price explicit takeoff decisions and report the amount resting on unsure lines.
 
     Missing lines stay unresolved and strict mode refuses them. The report
@@ -247,7 +271,11 @@ def price_takeoff_at_risk(model, *, config, request, strict=False):
     if type(request["entries"]) is not list:
         raise ContractError("pricing entries must be a list")
 
-    prepared = _prepared(model, config)
+    prepared = _prepared(
+        model,
+        config,
+        panel_schedule_crosschecks=panel_schedule_crosschecks,
+    )
     if _json(request["binding"]) != _json(prepared["binding"]):
         raise ContractError("stale price at risk snapshot binding")
     inventory = {row["line_id"]: row for row in prepared["lines"]}
@@ -309,12 +337,25 @@ def price_takeoff_at_risk(model, *, config, request, strict=False):
     return _bounded(report, "price at risk report")
 
 
-def validate_price_at_risk(model, *, config, request, report):
+def validate_price_at_risk(
+    model,
+    *,
+    config,
+    request,
+    report,
+    panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
+):
     """Recompute every binding, decision and cent amount from current inputs."""
     actual = _bounded(report, "price at risk report")
     if type(actual) is not dict or type(actual.get("strict")) is not bool:
         raise ContractError("invalid price at risk report")
-    expected = price_takeoff_at_risk(model, config=config, request=request, strict=actual["strict"])
+    expected = price_takeoff_at_risk(
+        model,
+        config=config,
+        request=request,
+        strict=actual["strict"],
+        panel_schedule_crosschecks=panel_schedule_crosschecks,
+    )
     if _json(actual) != _json(expected):
         raise ContractError("price at risk report does not match current inputs")
     return expected

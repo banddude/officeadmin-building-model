@@ -131,7 +131,7 @@ def test_model_wide_review_items_are_listed(monkeypatch):
     monkeypatch.setattr(price_at_risk_module, "build_confidence_review", manifest_with_model_warning)
     inventory = prepare_price_at_risk(building, config=CONFIG)
     assert inventory["model_wide_review_item_ids"] == ["review:warning:synthetic:model"]
-    assert not any(row["at_risk"] for row in inventory["lines"])
+    assert not any(row["review_item_ids"] for row in inventory["lines"])
 
 
 @pytest.mark.parametrize("mutate, message", [
@@ -165,3 +165,80 @@ def test_changed_model_or_tampered_report_is_refused():
     tampered["priced_at_risk_cents"] = 0
     with pytest.raises(ContractError, match="does not match"):
         validate_price_at_risk(building, config=CONFIG, request=request, report=tampered)
+
+
+def test_lines_split_only_by_provenance_status_get_distinct_identities():
+    observed, inferred = (
+        replace(device(f"device:{name}", "receptacle_duplex", x, 0.95),
+                provenance=(Provenance(source_kind="pdf", source_id="synthetic-plan", page=1,
+                                       confidence=0.95, derivation=name),))
+        for name, x in (("observed", 0), ("inferred", 1))
+    )
+    building = BuildingModel(model_id="model:statuses", electrical_devices=(observed, inferred))
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    assert len({row["line_id"] for row in inventory["lines"]}) == 2
+    assert sorted(row["line"]["design_status"] for row in inventory["lines"]) == ["inferred", "observed"]
+
+
+def _unsure(entity):
+    return replace(entity, confidence=0.2,
+                   provenance=tuple(replace(record, confidence=0.2) for record in entity.provenance))
+
+
+def test_unsure_support_assembly_puts_its_sure_components_at_risk():
+    from test_shared_supports import case, selected
+    building = selected(case.__wrapped__())
+    building = replace(building, support_assemblies=tuple(
+        _unsure(assembly) for assembly in building.support_assemblies))
+    assert all(component.confidence >= 0.8 for component in building.support_components)
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    support_lines = [row for row in inventory["lines"] if row["line"]["category"] == "support_component"]
+    assert support_lines
+    assembly_ids = {assembly.id for assembly in building.support_assemblies}
+    for row in support_lines:
+        assert row["at_risk"] is True
+        assert "review_listed_entity" in row["risk_reasons"]
+        assert assembly_ids & set(row["flagged_entity_ids"])
+    linked = {item for row in support_lines for item in row["review_item_ids"]}
+    assert {f"review:entity:{identity}" for identity in assembly_ids} <= linked
+    assert not linked & set(inventory["unattached_review_item_ids"])
+
+
+def test_unsure_fitting_selection_puts_its_fitting_line_at_risk():
+    from test_fitting_consumers import _selected
+    building = _selected()
+    assert building.fitting_selections
+    building = replace(building, fitting_selections=tuple(
+        replace(selection, confidence=0.2) for selection in building.fitting_selections))
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    selection_ids = {selection.id for selection in building.fitting_selections}
+    fitting_lines = [row for row in inventory["lines"] if selection_ids & set(row["flagged_entity_ids"])]
+    assert fitting_lines and all(row["at_risk"] for row in fitting_lines)
+    assert not any(f"review:entity:{identity}" in inventory["unattached_review_item_ids"]
+                   for identity in selection_ids)
+
+
+def test_low_line_confidence_alone_marks_the_line_at_risk(monkeypatch):
+    building = model()
+
+    def empty_review(canonical, config):
+        return ConfidenceReviewManifest(model_id=canonical.model_id,
+                                        confidence_threshold=config.confidence_threshold,
+                                        items=(), collections=("electrical_devices",))
+
+    monkeypatch.setattr(price_at_risk_module, "build_confidence_review", empty_review)
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    receptacles = next(row for row in inventory["lines"] if row["line"]["item_type"] == "receptacle_duplex")
+    assert receptacles["at_risk"] is True
+    assert receptacles["flagged_entity_ids"] == []
+    assert {"line_confidence_below_threshold", "line_provenance_below_threshold"} <= set(receptacles["risk_reasons"])
+
+
+def test_zero_amount_at_risk_line_is_still_listed():
+    building = model()
+    request = request_for(building, rates={"receptacle_duplex": 0, "switch": 3100})
+    report = price_takeoff_at_risk(building, config=CONFIG, request=request, strict=True)
+    receptacles = line(report, "receptacle_duplex")
+    assert report["priced_at_risk_cents"] == 0
+    assert report["at_risk_line_ids"] == [receptacles["line_id"]]
+    assert report["priced_at_risk_line_ids"] == [receptacles["line_id"]]

@@ -7,9 +7,12 @@ at least one contributing entity on the confidence review list (#273).
 
 - The review threshold, every rate and every exclusion are explicit caller
   input. Nothing is priced from model facts and no default is stored.
-- A line is at risk when any entity that contributes to it is named by a
-  review item. The whole line counts: the share is never prorated, because a
-  partially unsure line is not partially sendable.
+- A line is at risk when any entity that contributes to it, or that supplies
+  its product or rule basis (a support assembly, its interfaces and selection
+  outcome, or a fitting selection, its interfaces and outcome), is named by a review item, or when the line's own confidence
+  or provenance falls below the threshold. The whole line counts: the share
+  is never prorated, because a partially unsure line is not partially
+  sendable.
 - Review items that name no takeoff entity (model-wide quantity warnings, or
   unsure entities that contribute to no priced line) are listed separately so
   they are never hidden behind a zero at-risk amount.
@@ -41,7 +44,14 @@ LIMITATIONS = (
     "Rates, model/source authenticity, engineering and code compliance are not verified.",
 )
 
-_LINE_KEY_FIELDS = ("category", "item_type", "unit", "variant", "assembly_key", "group")
+_LINE_KEY_FIELDS = (
+    "category", "item_type", "unit", "variant", "assembly_key", "group",
+    "design_status", "geometry_status", "placement_status", "quantity_derivation",
+)
+_LINE_LOW_CONFIDENCE = "line_confidence_below_threshold"
+_LINE_LOW_PROVENANCE = "line_provenance_below_threshold"
+_LINE_MISSING_PROVENANCE = "line_missing_provenance"
+_FLAGGED_ENTITY = "review_listed_entity"
 
 
 def _review_config(config):
@@ -54,6 +64,46 @@ def _line_quantity(value):
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise ContractError("takeoff line quantity must be finite and nonnegative")
     return Fraction(str(value))
+
+
+def _supporting_entities(model):
+    supporting = {}
+    outcomes_by_assembly = {}
+    for outcome in model.support_selection_outcomes:
+        if outcome.selected_assembly_id is not None:
+            outcomes_by_assembly.setdefault(outcome.selected_assembly_id, set()).add(outcome.id)
+    for component in model.support_components:
+        linked = supporting.setdefault(component.id, set())
+        linked.add(component.assembly_id)
+        linked.update(outcomes_by_assembly.get(component.assembly_id, ()))
+    for interface in model.support_interfaces:
+        for component_id in interface.component_ids:
+            supporting.setdefault(component_id, set()).add(interface.id)
+    interfaces_by_selection = {}
+    for interface in model.fitting_interfaces:
+        interfaces_by_selection.setdefault(interface.selection_id, set()).add(interface.id)
+    for selection in model.fitting_selections:
+        linked = supporting.setdefault(selection.fitting_id, set())
+        linked.add(selection.id)
+        linked.update(interfaces_by_selection.get(selection.id, ()))
+    for outcome in model.fitting_selection_outcomes:
+        if outcome.fitting_id is not None:
+            supporting.setdefault(outcome.fitting_id, set()).add(outcome.id)
+    return supporting
+
+
+def _line_reasons(basis, threshold, flagged_entities):
+    reasons = []
+    if flagged_entities:
+        reasons.append(_FLAGGED_ENTITY)
+    if basis["confidence"] < threshold:
+        reasons.append(_LINE_LOW_CONFIDENCE)
+    records = basis["provenance"]
+    if not records:
+        reasons.append(_LINE_MISSING_PROVENANCE)
+    elif any(record["confidence"] < threshold for record in records):
+        reasons.append(_LINE_LOW_PROVENANCE)
+    return reasons
 
 
 def _prepared(model, config):
@@ -70,6 +120,8 @@ def _prepared(model, config):
         for entity_id in item.entity_ids:
             flagged.setdefault(entity_id, set()).add(item.item_id)
 
+    supporting = _supporting_entities(canonical)
+    threshold = config.confidence_threshold
     budget_rows = []
     seen = set()
     covered = set()
@@ -81,16 +133,20 @@ def _prepared(model, config):
             raise ContractError("ambiguous takeoff line identity")
         seen.add(line_id)
         quantity = _line_quantity(item.quantity)
-        sources = sorted(set(item.source_entity_ids))
+        sources = set(item.source_entity_ids)
+        for source in item.source_entity_ids:
+            sources.update(supporting.get(source, ()))
         flagged_entities = sorted(entity for entity in sources if entity in flagged)
         review_ids = sorted({review for entity in flagged_entities for review in flagged[entity]})
         covered.update(review_ids)
+        reasons = _line_reasons(basis, threshold, flagged_entities)
         budget_rows.append({
             "line_id": line_id,
             "line": basis,
             "line_sha256": _digest(basis),
             "quantity": str(quantity),
-            "at_risk": bool(flagged_entities),
+            "at_risk": bool(reasons),
+            "risk_reasons": reasons,
             "flagged_entity_ids": flagged_entities,
             "review_item_ids": review_ids,
         })
@@ -185,12 +241,16 @@ def price_takeoff_at_risk(model, *, config, request, strict=False):
 
     rows = []
     total = at_risk = 0
+    at_risk_lines = []
+    priced_at_risk = []
     unresolved = []
     unresolved_at_risk = []
     excluded_at_risk = []
     for identity, basis in sorted(inventory.items()):
         decision = decisions.get(identity)
         amount = None
+        if basis["at_risk"]:
+            at_risk_lines.append(identity)
         if decision is None:
             status = "unresolved"
             unresolved.append(identity)
@@ -205,6 +265,7 @@ def price_takeoff_at_risk(model, *, config, request, strict=False):
             amount = _amount(Fraction(basis["quantity"]), decision["unit_price_cents"])
             total = _money(total + amount, "priced total")
             if basis["at_risk"]:
+                priced_at_risk.append(identity)
                 at_risk = _money(at_risk + amount, "at-risk subtotal")
         rows.append({**basis, "status": status, "decision": decision, "amount_cents": amount})
     if strict and unresolved:
@@ -220,6 +281,8 @@ def price_takeoff_at_risk(model, *, config, request, strict=False):
         "priced_at_risk_cents": at_risk,
         "priced_not_at_risk_cents": total - at_risk,
         "at_risk_share_of_priced_total": _share(at_risk, total),
+        "at_risk_line_ids": at_risk_lines,
+        "priced_at_risk_line_ids": priced_at_risk,
         "unresolved_line_ids": unresolved,
         "unresolved_at_risk_line_ids": unresolved_at_risk,
         "excluded_at_risk_line_ids": excluded_at_risk,

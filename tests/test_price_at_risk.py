@@ -510,3 +510,232 @@ def test_panel_schedule_crosscheck_marks_panel_and_conductor_lines_at_risk(tmp_p
             request=request,
             report=report,
         )
+
+
+def test_unsure_level_and_host_mark_dependent_device_line_at_risk():
+    from oabm.model import Polyline3D, Wall
+
+    sure_prov = (Provenance(source_kind="pdf", source_id="synthetic-plan", page=1, confidence=0.95),)
+    unsure_prov = (Provenance(source_kind="pdf", source_id="synthetic-plan", page=1, confidence=0.35),)
+    sure_level = Level(id="level:sure", name="L1", elevation_m=0, confidence=0.95, provenance=sure_prov)
+    unsure_level = Level(id="level:unsure", name="L2", elevation_m=3.0, confidence=0.35, provenance=unsure_prov)
+    unsure_wall = Wall(
+        id="wall:unsure",
+        level_id=sure_level.id,
+        centerline=Polyline3D(points=(Point3(x=0.0, y=0.0, z=0.0), Point3(x=4.0, y=0.0, z=0.0))),
+        thickness_m=0.15,
+        height_m=3.0,
+        confidence=0.35,
+        provenance=unsure_prov,
+    )
+    dev_sure = replace(device("device:sure-l1", "switch", 0, 0.95), level_id=sure_level.id)
+    dev_unsure_level = replace(device("device:unsure-l2", "receptacle_duplex", 1, 0.95), level_id=unsure_level.id)
+    dev_unsure_host = replace(
+        device("device:unsure-host", "luminaire", 2, 0.95),
+        level_id=sure_level.id,
+        host_id=unsure_wall.id,
+    )
+    building = BuildingModel(
+        model_id="model:shaping-level-host",
+        levels=(sure_level, unsure_level),
+        walls=(unsure_wall,),
+        electrical_devices=(dev_sure, dev_unsure_level, dev_unsure_host),
+    )
+
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    by_type = {row["line"]["item_type"]: row for row in inventory["lines"]}
+
+    assert by_type["switch"]["at_risk"] is False
+    assert by_type["receptacle_duplex"]["at_risk"] is True
+    assert "level:unsure" in by_type["receptacle_duplex"]["flagged_entity_ids"]
+    assert by_type["luminaire"]["at_risk"] is True
+    assert "wall:unsure" in by_type["luminaire"]["flagged_entity_ids"]
+
+
+def test_unsure_port_and_circuit_mark_connected_route_and_device_lines_at_risk():
+    from oabm.model import Circuit, Conductor, ElectricalEquipment, Polyline3D, Port, Route, Vector3
+
+    sure_prov = (Provenance(source_kind="pdf", source_id="synthetic-plan", page=1, confidence=0.95),)
+    unsure_prov = (Provenance(source_kind="pdf", source_id="synthetic-plan", page=1, confidence=0.35),)
+    panel = ElectricalEquipment(
+        id="equip:panel-1",
+        equipment_type="panelboard",
+        name="LP-1",
+        pose=Pose(position=Point3(x=0.0, y=0.0, z=1.5)),
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    receptacle = device("device:rec-1", "receptacle_duplex", 3.0, 0.95)
+    source_port = Port(
+        id="port:panel-1",
+        owner_id=panel.id,
+        domain="electrical",
+        role="source",
+        pose=Pose(position=Point3(x=0.0, y=0.0, z=1.5)),
+        direction=Vector3(x=1.0, y=0.0, z=0.0),
+        confidence=0.35,
+        provenance=unsure_prov,
+    )
+    load_port = Port(
+        id="port:rec-1",
+        owner_id=receptacle.id,
+        domain="electrical",
+        role="load",
+        pose=Pose(position=Point3(x=3.0, y=0.0, z=0.4)),
+        direction=Vector3(x=-1.0, y=0.0, z=0.0),
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    route = Route(
+        id="route:r1",
+        route_type="conduit",
+        start_port_id=source_port.id,
+        end_port_id=load_port.id,
+        centerline=Polyline3D(points=(Point3(x=0.0, y=0.0, z=1.5), Point3(x=3.0, y=0.0, z=0.4))),
+        nominal_diameter_m=0.021,
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    circuit = Circuit(
+        id="circuit:c1",
+        name="LP-1-1",
+        source_port_id=source_port.id,
+        load_port_ids=(load_port.id,),
+        circuit_number="1",
+        route_ids=(route.id,),
+        confidence=0.35,
+        provenance=unsure_prov,
+    )
+    conductor = Conductor(
+        id="cond:c1",
+        circuit_id=circuit.id,
+        role="hot",
+        material="copper",
+        size="12 AWG",
+        count=2,
+        insulation="THHN",
+        route_ids=(route.id,),
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    building = BuildingModel(
+        model_id="model:shaping-ports-circuits",
+        electrical_equipment=(panel,),
+        electrical_devices=(receptacle,),
+        ports=(source_port, load_port),
+        routes=(route,),
+        circuits=(circuit,),
+        conductors=(conductor,),
+    )
+
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    by_entity = {
+        entity_id: row
+        for row in inventory["lines"]
+        for entity_id in row["line"]["source_entity_ids"]
+    }
+    assert by_entity[panel.id]["at_risk"] is True
+    assert source_port.id in by_entity[panel.id]["flagged_entity_ids"]
+    assert by_entity[receptacle.id]["at_risk"] is True
+    assert circuit.id in by_entity[receptacle.id]["flagged_entity_ids"]
+    assert by_entity[route.id]["at_risk"] is True
+    assert source_port.id in by_entity[route.id]["flagged_entity_ids"]
+    assert circuit.id in by_entity[route.id]["flagged_entity_ids"]
+    assert by_entity[conductor.id]["at_risk"] is True
+    assert source_port.id in by_entity[conductor.id]["flagged_entity_ids"]
+    assert circuit.id in by_entity[conductor.id]["flagged_entity_ids"]
+
+
+def test_unresolved_raceway_and_box_selection_outcomes_mark_lines_at_risk():
+    from oabm.model import (
+        BoxSelectionOutcome,
+        ElectricalEquipment,
+        Polyline3D,
+        Port,
+        RacewaySelectionOutcome,
+        Route,
+        Vector3,
+    )
+
+    sure_prov = (Provenance(source_kind="pdf", source_id="synthetic-plan", page=1, confidence=0.95),)
+    unsure_prov = (Provenance(source_kind="pdf", source_id="synthetic-plan", page=1, confidence=0.35),)
+    panel = ElectricalEquipment(
+        id="equip:panel-u",
+        equipment_type="panelboard",
+        name="LP-U",
+        pose=Pose(position=Point3(x=0.0, y=0.0, z=1.5)),
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    receptacle = device("device:rec-unresolved-box", "receptacle_duplex", 2.0, 0.95)
+    p1 = Port(
+        id="port:u-src",
+        owner_id=panel.id,
+        domain="electrical",
+        role="source",
+        pose=Pose(position=Point3(x=0.0, y=0.0, z=1.5)),
+        direction=Vector3(x=1.0, y=0.0, z=0.0),
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    p2 = Port(
+        id="port:u-load",
+        owner_id=receptacle.id,
+        domain="electrical",
+        role="load",
+        pose=Pose(position=Point3(x=2.0, y=0.0, z=0.4)),
+        direction=Vector3(x=-1.0, y=0.0, z=0.0),
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    route = Route(
+        id="route:unresolved-raceway",
+        route_type="conduit",
+        start_port_id=p1.id,
+        end_port_id=p2.id,
+        centerline=Polyline3D(points=(Point3(x=0.0, y=0.0, z=1.5), Point3(x=2.0, y=0.0, z=0.4))),
+        nominal_diameter_m=0.021,
+        confidence=0.95,
+        provenance=sure_prov,
+    )
+    raceway_outcome = RacewaySelectionOutcome(
+        id="raceway-outcome:unresolved",
+        intent_id="intent:raceway:1",
+        route_id=route.id,
+        status="unresolved",
+        selected_selection_id=None,
+        reason_codes=("no_qualifying_rule",),
+        confidence=0.35,
+        provenance=unsure_prov,
+    )
+    box_outcome = BoxSelectionOutcome(
+        id="box-outcome:unresolved",
+        intent_id="intent:box:1",
+        occupant_ids=(receptacle.id,),
+        status="unresolved",
+        selected_box_id=None,
+        reason_codes=("no_qualifying_rule",),
+        confidence=0.35,
+        provenance=unsure_prov,
+    )
+    building = BuildingModel(
+        model_id="model:unresolved-outcomes",
+        schema_version="1.2.0",
+        electrical_equipment=(panel,),
+        electrical_devices=(receptacle,),
+        ports=(p1, p2),
+        routes=(route,),
+        raceway_selection_outcomes=(raceway_outcome,),
+        box_selection_outcomes=(box_outcome,),
+    )
+
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    by_entity = {
+        entity_id: row
+        for row in inventory["lines"]
+        for entity_id in row["line"]["source_entity_ids"]
+    }
+    assert by_entity[route.id]["at_risk"] is True
+    assert raceway_outcome.id in by_entity[route.id]["flagged_entity_ids"]
+    assert by_entity[receptacle.id]["at_risk"] is True
+    assert box_outcome.id in by_entity[receptacle.id]["flagged_entity_ids"]

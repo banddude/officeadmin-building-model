@@ -7,12 +7,13 @@ at least one contributing entity on the confidence review list (#273).
 
 - The review threshold, every rate and every exclusion are explicit caller
   input. Nothing is priced from model facts and no default is stored.
-- A line is at risk when any entity that contributes to it, or that supplies
-  its product or rule basis (a support assembly, its interfaces and selection
-  outcome, or a fitting selection, its interfaces and outcome), is named by a review item, or when the line's own confidence
-  or provenance falls below the threshold. The whole line counts: the share
-  is never prorated, because a partially unsure line is not partially
-  sendable.
+- A line is at risk when any entity that contributes to it, or that
+  supplies its product or rule basis (a support assembly, its interfaces and
+  selection outcome; a fitting selection, its interfaces and outcome; a
+  raceway or box selection outcome), is named by a review item, or when the
+  line's own confidence or provenance falls below the threshold. The whole
+  line counts: the share is never prorated, because a partially unsure line
+  is not partially sendable.
 - Review items that name no takeoff entity (model-wide quantity warnings, or
   unsure entities that contribute to no priced line) are listed separately so
   they are never hidden behind a zero at-risk amount.
@@ -89,6 +90,12 @@ def _supporting_entities(model):
     for outcome in model.fitting_selection_outcomes:
         if outcome.fitting_id is not None:
             supporting.setdefault(outcome.fitting_id, set()).add(outcome.id)
+    for outcome in model.raceway_selection_outcomes:
+        if outcome.selected_selection_id is not None:
+            supporting.setdefault(outcome.selected_selection_id, set()).add(outcome.id)
+    for outcome in model.box_selection_outcomes:
+        if outcome.selected_box_id is not None:
+            supporting.setdefault(outcome.selected_box_id, set()).add(outcome.id)
     return supporting
 
 

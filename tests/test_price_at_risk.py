@@ -242,3 +242,47 @@ def test_zero_amount_at_risk_line_is_still_listed():
     assert report["priced_at_risk_cents"] == 0
     assert report["at_risk_line_ids"] == [receptacles["line_id"]]
     assert report["priced_at_risk_line_ids"] == [receptacles["line_id"]]
+
+
+def _assert_linked(building, collection):
+    identities = {entity.id for entity in getattr(building, collection)}
+    assert identities
+    inventory = prepare_price_at_risk(building, config=CONFIG)
+    lines = [row for row in inventory["lines"] if identities & set(row["flagged_entity_ids"])]
+    assert lines and all(row["at_risk"] for row in lines)
+    assert not any(f"review:entity:{identity}" in inventory["unattached_review_item_ids"]
+                   for identity in identities)
+
+
+def _lowered(building, collection):
+    return replace(building, **{collection: tuple(
+        replace(entity, confidence=0.2) for entity in getattr(building, collection))})
+
+
+@pytest.mark.parametrize("collection", [
+    "support_assemblies", "support_interfaces", "support_selection_outcomes",
+])
+def test_each_unsure_support_row_is_linked_to_its_lines(collection):
+    from test_shared_supports import case, selected
+    _assert_linked(_lowered(selected(case.__wrapped__()), collection), collection)
+
+
+@pytest.mark.parametrize("collection", [
+    "fitting_selections", "fitting_interfaces", "fitting_selection_outcomes",
+])
+def test_each_unsure_fitting_row_is_linked_to_its_lines(collection):
+    from test_fitting_consumers import _selected
+    _assert_linked(_lowered(_selected(), collection), collection)
+
+
+def test_unsure_raceway_selection_outcome_is_linked_to_its_route_line():
+    import test_raceway_selections as raceways
+    base = raceways.base.__wrapped__()
+    building = raceways.selected(base, raceways.inputs.__wrapped__(base))
+    _assert_linked(_lowered(building, "raceway_selection_outcomes"), "raceway_selection_outcomes")
+
+
+def test_unsure_box_selection_outcome_is_linked_to_its_box_line():
+    import test_electrical_boxes as boxes
+    building = boxes.selected(boxes.base.__wrapped__(), boxes.entry.__wrapped__())
+    _assert_linked(_lowered(building, "box_selection_outcomes"), "box_selection_outcomes")

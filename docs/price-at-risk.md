@@ -20,7 +20,7 @@ the inventory), `currency` (one explicit uppercase three-letter code) and
 
 The report gives the priced total, the priced amount on at-risk lines, the
 priced amount on lines not at risk, and the exact at-risk share of the priced
-total as a reduced fraction (null when nothing is priced). It also lists every
+total as a reduced fraction (null when the priced total is zero). It also lists every
 at-risk line, the priced at-risk lines (even when their amount is zero),
 unpriced and excluded at-risk lines, review items that name no entity
 (model-wide warnings), and review items whose entities contribute to no
@@ -33,8 +33,8 @@ Rules:
   carries it, so a request prepared at another threshold is refused.
 - A line is at risk when any contributing entity is on the review list, when
   an entity that supplies its product or rule basis is (a support assembly,
-  its interfaces and selection outcome, or a fitting selection, its interfaces
-  and outcome), or when the line's own confidence or any of its provenance
+  its interfaces and selection outcome; a fitting selection, its interfaces
+  and outcome; a raceway or box selection outcome), or when the line's own confidence or any of its provenance
   records is below the threshold or it has no provenance. The whole line
   amount counts; it is never prorated.
 - A line of confident, inferred-only entities is not at risk; the review list

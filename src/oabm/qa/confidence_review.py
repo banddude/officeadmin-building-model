@@ -66,6 +66,20 @@ _REASON_LOW_SUPPORT = "low_supporting_provenance_confidence"
 _REASON_MISSING_PROVENANCE = "missing_provenance"
 _REASON_UNRESOLVED_SELECTION = "unresolved_selection"
 _QUANTITY_WARNING_PREFIX = "quantity_warning_"
+_PANEL_CROSSCHECK_PREFIX = "panel_schedule_crosscheck_"
+_PANEL_CROSSCHECK_SOURCE_STATUSES = frozenset({
+    "match",
+    "mismatch",
+    "unknown_facts",
+    "source_only",
+    "ambiguous_label",
+    "source_label_unknown",
+})
+_PANEL_CROSSCHECK_UNMATCHED_STATUSES = frozenset({
+    "model_only",
+    "ambiguous_label",
+    "model_label_unknown",
+})
 
 _REASON_TOKEN_RE = re.compile(r"[a-z][a-z0-9_]*")
 _DERIVATIONS = frozenset({"observed", "user", "inferred"})
@@ -422,8 +436,11 @@ class ReviewItem:
         if self.item_id.startswith("review:entity:"):
             expected=self.item_id[len("review:entity:"):]
             if self.entity_ids!=(expected,):raise ValueError("entity item must name exactly its own entity")
-        elif not self.item_id.startswith("review:warning:"):
-            raise ValueError("review item_id must name an entity or warning")
+        elif not (
+            self.item_id.startswith("review:warning:")
+            or self.item_id.startswith("review:crosscheck:")
+        ):
+            raise ValueError("review item_id must name an entity, warning, or crosscheck")
         # Entity items name exactly one entity. Warning items may name many
         # (one per source) or none at all: a model-level warning from the
         # takeoff has no source entities, and inventing one would be a lie.
@@ -816,6 +833,179 @@ def _warning_items(
     return items
 
 
+def _panel_schedule_crosscheck_items(
+    model: BuildingModel,
+    reports: Sequence[Mapping[str, Any]] | None,
+    crops_by_entity: Mapping[str, tuple[dict[str, Any], ...]],
+    collections: Mapping[str, tuple[Entity, ...]],
+) -> list[ReviewItem]:
+    """Deterministic review items from panel schedule crosscheck reports.
+
+    Validates each report against the current model's panel-schedule fingerprint
+    and canonical entity IDs so stale or mismatched reports fail closed.
+    """
+
+    if reports is None:
+        return []
+    if isinstance(reports, (str, bytes, Mapping)):
+        raise TypeError("panel_schedule_crosschecks must be a sequence of report mappings")
+
+    from oabm.reports.panel_schedule_crosscheck import VERSION as _PANEL_CROSSCHECK_VERSION
+    from oabm.reports.source_coverage import model_fingerprint
+
+    report_list = list(reports)
+    if not report_list:
+        return []
+
+    expected_sha = model_fingerprint(model)
+    equipment_ids = {entity.id for entity in collections.get("electrical_equipment", ())}
+    circuit_ids = {entity.id for entity in collections.get("circuits", ())}
+    records_by_entity: dict[str, tuple[Provenance, ...]] = {
+        entity.id: entity.provenance
+        for collection in collections.values()
+        for entity in collection
+    }
+
+    def _bind_evidence(entity_ids: tuple[str, ...]) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
+        attached: dict[str, dict[str, Any]] = {}
+        bound_records: list[dict[str, Any]] = []
+        for entity_id in entity_ids:
+            for entry in crops_by_entity.get(entity_id, ()):
+                attached[entry["ref_id"]] = entry
+                record = next(
+                    (
+                        rec for rec in records_by_entity.get(entity_id, ())
+                        if rec.source_kind == entry["source_kind"]
+                        and rec.source_id == entry["source_id"]
+                        and rec.page == entry.get("page")
+                        and fingerprint_provenance(rec, entity_id=entity_id) == entry["fingerprint"]
+                    ),
+                    None,
+                )
+                if record is not None:
+                    bound_records.extend(_provenance_payload((record,), entity_id))
+        return (
+            tuple(bound_records),
+            tuple(sorted(attached.values(), key=lambda entry: entry["ref_id"])),
+        )
+
+    items: list[ReviewItem] = []
+    seen: set[str] = set()
+    for report in report_list:
+        if not isinstance(report, Mapping):
+            raise TypeError("each panel schedule crosscheck report must be a mapping")
+        if report.get("version") != _PANEL_CROSSCHECK_VERSION:
+            raise ValueError("unsupported panel schedule crosscheck report version")
+        model_sha = report.get("model_sha256")
+        if not isinstance(model_sha, str) or model_sha != expected_sha:
+            raise ValueError("panel schedule crosscheck report model_sha256 does not match current model")
+        panel_id = report.get("panel_id")
+        if not isinstance(panel_id, str) or panel_id not in equipment_ids:
+            raise ValueError("panel schedule crosscheck report panel_id does not exist in model equipment")
+        source_rows = report.get("source_rows")
+        unmatched_rows = report.get("unmatched_model_rows")
+        if not isinstance(source_rows, Sequence) or isinstance(source_rows, (str, bytes)):
+            raise ValueError("panel schedule crosscheck report source_rows must be a sequence")
+        if not isinstance(unmatched_rows, Sequence) or isinstance(unmatched_rows, (str, bytes)):
+            raise ValueError("panel schedule crosscheck report unmatched_model_rows must be a sequence")
+
+        for row in source_rows:
+            if not isinstance(row, Mapping):
+                raise ValueError("panel schedule crosscheck source row must be a mapping")
+            status = row.get("status")
+            if status not in _PANEL_CROSSCHECK_SOURCE_STATUSES:
+                raise ValueError(f"unknown panel schedule crosscheck status: {status!r}")
+            if status == "match":
+                continue
+            source_info = row.get("source") if isinstance(row.get("source"), Mapping) else {}
+            label = source_info.get("circuit_number")
+            model_info = row.get("model")
+            linked_ids = [panel_id]
+            circuit_id: str | None = None
+            if model_info is not None:
+                if not isinstance(model_info, Mapping) or not isinstance(model_info.get("circuit_id"), str):
+                    raise ValueError("panel schedule crosscheck model entry must carry circuit_id")
+                circuit_id = model_info["circuit_id"]
+                if circuit_id not in circuit_ids:
+                    raise ValueError(f"panel schedule crosscheck circuit_id {circuit_id!r} not in model")
+                linked_ids.append(circuit_id)
+            entity_ids = tuple(sorted(set(linked_ids)))
+            mismatched_fields = sorted(
+                comp.get("field")
+                for comp in (row.get("comparisons") or ())
+                if isinstance(comp, Mapping) and comp.get("status") == "mismatch" and isinstance(comp.get("field"), str)
+            )
+            detail_parts = [f"panel {panel_id} schedule crosscheck {status}"]
+            if isinstance(label, str) and label.strip():
+                detail_parts.append(f"source circuit {label.strip()}")
+            if circuit_id is not None:
+                detail_parts.append(f"model circuit {circuit_id}")
+            if mismatched_fields:
+                detail_parts.append(f"mismatched fields: {', '.join(mismatched_fields)}")
+            detail = "; ".join(detail_parts)
+            digest = hashlib.sha256(
+                json.dumps(
+                    [panel_id, status, list(entity_ids), detail],
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()[:12]
+            item_id = f"review:crosscheck:{panel_id}:{status}:{digest}"
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            kind = "mixed" if len(entity_ids) > 1 else "electrical_equipment"
+            provenance, crops = _bind_evidence(entity_ids)
+            items.append(ReviewItem(
+                item_id=item_id,
+                entity_kind=kind,
+                entity_ids=entity_ids,
+                reasons=(f"{_PANEL_CROSSCHECK_PREFIX}{status}",),
+                detail=detail,
+                confidence=None,
+                provenance=provenance,
+                crops=crops,
+            ))
+
+        for row in unmatched_rows:
+            if not isinstance(row, Mapping):
+                raise ValueError("panel schedule crosscheck unmatched row must be a mapping")
+            status = row.get("status")
+            if status not in _PANEL_CROSSCHECK_UNMATCHED_STATUSES:
+                raise ValueError(f"unknown panel schedule crosscheck unmatched status: {status!r}")
+            model_info = row.get("model")
+            if not isinstance(model_info, Mapping) or not isinstance(model_info.get("circuit_id"), str):
+                raise ValueError("panel schedule crosscheck unmatched row must carry model.circuit_id")
+            circuit_id = model_info["circuit_id"]
+            if circuit_id not in circuit_ids:
+                raise ValueError(f"panel schedule crosscheck circuit_id {circuit_id!r} not in model")
+            entity_ids = tuple(sorted({panel_id, circuit_id}))
+            detail = f"panel {panel_id} schedule crosscheck {status}; model circuit {circuit_id}"
+            digest = hashlib.sha256(
+                json.dumps(
+                    [panel_id, status, list(entity_ids), detail],
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()[:12]
+            item_id = f"review:crosscheck:{panel_id}:{status}:{digest}"
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            provenance, crops = _bind_evidence(entity_ids)
+            items.append(ReviewItem(
+                item_id=item_id,
+                entity_kind="mixed",
+                entity_ids=entity_ids,
+                reasons=(f"{_PANEL_CROSSCHECK_PREFIX}{status}",),
+                detail=detail,
+                confidence=None,
+                provenance=provenance,
+                crops=crops,
+            ))
+
+    items.sort(key=lambda item: item.item_id)
+    return items
+
+
 def build_confidence_review(
     model: BuildingModel,
     config: ReviewConfig,
@@ -823,6 +1013,7 @@ def build_confidence_review(
     evidence: Sequence[EvidenceReference] | None = None,
     physical_routes: bool = False,
     building_assemblies: bool = False,
+    panel_schedule_crosschecks: Sequence[Mapping[str, Any]] | None = None,
 ) -> ConfidenceReviewManifest:
     """Build the deterministic review manifest for ``model``.
 
@@ -932,6 +1123,9 @@ def build_confidence_review(
 
     items.extend(_warning_items(
         extract_quantities(model).warnings, crops_by_entity, collections,
+    ))
+    items.extend(_panel_schedule_crosscheck_items(
+        model, panel_schedule_crosschecks, crops_by_entity, collections,
     ))
     items.sort(key=lambda item: item.item_id)
     return ConfidenceReviewManifest(

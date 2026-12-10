@@ -145,7 +145,7 @@ def _dedupe_provenance(records: Sequence[Provenance]) -> tuple[Provenance, ...]:
     seen: set[tuple[Any, ...]] = set()
     out: list[Provenance] = []
     for rec in records:
-        key = (rec.source_id, rec.derivation, rec.note, rec.fields)
+        key = (rec.source_id, rec.source_kind, rec.derivation, rec.scope_paths)
         if key not in seen:
             seen.add(key)
             out.append(rec)
@@ -295,8 +295,8 @@ def _merge_entity_group(
         all_prov.append(
             Provenance(
                 source_id=layer.source_id,
+                source_kind=layer.source_kind,
                 derivation="observed",
-                note=f"merged from {layer.source_kind}",
             )
         )
 
@@ -387,8 +387,8 @@ def merge_source_models(
         model_prov.append(
             Provenance(
                 source_id=layer.source_id,
+                source_kind=layer.source_kind,
                 derivation="observed",
-                note=f"source layer ({layer.source_kind})",
             )
         )
 

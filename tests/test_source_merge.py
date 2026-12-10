@@ -6,7 +6,7 @@ from oabm.model import (
     ElectricalDevice,
     ElectricalEquipment,
     Level,
-    Point3D,
+    Point3,
     Pose,
     Provenance,
 )
@@ -26,9 +26,9 @@ def test_multi_source_merge_field_precedence_and_provenance():
                 name="Panel A",
                 equipment_type="panelboard",
                 level_id="L1",
-                pose=Pose(position=Point3D(x=1.0, y=2.0, z=1.5)),
+                pose=Pose(position=Point3(x=1.0, y=2.0, z=1.5)),
                 attributes={"bus_amps": 200, "voltage_v": 208},
-                provenance=(Provenance(source_id="pdf:E1.0", derivation="observed"),),
+                provenance=(Provenance(source_id="pdf:E1.0", source_kind="pdf", derivation="observed"),),
             ),
         ),
         electrical_devices=(
@@ -37,7 +37,7 @@ def test_multi_source_merge_field_precedence_and_provenance():
                 name="Duplex 1",
                 device_type="receptacle",
                 level_id="L1",
-                pose=Pose(position=Point3D(x=4.0, y=1.0, z=0.45)),
+                pose=Pose(position=Point3(x=4.0, y=1.0, z=0.45)),
                 attributes={"circuit": "1"},
             ),
         ),
@@ -51,9 +51,9 @@ def test_multi_source_merge_field_precedence_and_provenance():
                 name="Panel A (Scan)",
                 equipment_type="panelboard",
                 level_id="L1",
-                pose=Pose(position=Point3D(x=1.12, y=2.05, z=1.52)),
+                pose=Pose(position=Point3(x=1.12, y=2.05, z=1.52)),
                 attributes={"bus_amps": 100, "scan_confidence": 0.96},
-                provenance=(Provenance(source_id="lidar:scan1", derivation="observed"),),
+                provenance=(Provenance(source_id="lidar:scan1", source_kind="lidar", derivation="observed"),),
             ),
         ),
         electrical_devices=(
@@ -62,7 +62,7 @@ def test_multi_source_merge_field_precedence_and_provenance():
                 name="Field Receptacle",
                 device_type="receptacle",
                 level_id="L1",
-                pose=Pose(position=Point3D(x=6.0, y=2.0, z=0.45)),
+                pose=Pose(position=Point3(x=6.0, y=2.0, z=0.45)),
             ),
         ),
     )
@@ -75,7 +75,7 @@ def test_multi_source_merge_field_precedence_and_provenance():
                 name="Panel A",
                 equipment_type="panelboard",
                 level_id="L1",
-                pose=Pose(position=Point3D(x=1.02, y=2.0, z=1.5)),
+                pose=Pose(position=Point3(x=1.02, y=2.0, z=1.5)),
                 attributes={"bus_amps": 225, "aic_ka": 22},
             ),
         ),
@@ -93,7 +93,7 @@ def test_multi_source_merge_field_precedence_and_provenance():
     assert res.source_order == ("src:revit", "src:lidar", "src:pdf")
     panel = res.merged_model.electrical_equipment[0]
     # LiDAR wins spatial pose over Revit and PDF.
-    assert panel.pose.position == Point3D(x=1.12, y=2.05, z=1.52)
+    assert panel.pose.position == Point3(x=1.12, y=2.05, z=1.52)
     # Revit wins electrical attributes (bus_amps=225), while non-conflicting
     # attributes from PDF (voltage_v) and LiDAR (scan_confidence) are preserved.
     assert panel.attributes["bus_amps"] == 225

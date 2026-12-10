@@ -3982,6 +3982,59 @@ def _is_leader_vector(
     )
 
 
+
+def _peripheral_stroked_tag_ids(
+    cluster: _VectorCluster,
+    *,
+    excluded: set[str],
+    glyph_extent_pt: float,
+) -> set[str]:
+    remaining = [v for v in cluster.vectors if v.element_id not in excluded]
+    if len(remaining) < 3:
+        return set()
+    max_tag_len = min(4.5, 0.30 * glyph_extent_pt)
+    tiny_open: list[PdfVectorPathObservation] = []
+    body: list[PdfVectorPathObservation] = []
+    for vector in remaining:
+        if not vector.closed and len(vector.points_pt) == 2:
+            p0, p1 = vector.points_pt[0], vector.points_pt[1]
+            seg_len = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            if seg_len <= max_tag_len:
+                tiny_open.append(vector)
+                continue
+        body.append(vector)
+    if len(tiny_open) < 2 or not body:
+        return set()
+    body_bboxes = [_vector_bbox(v) for v in body]
+    bx0 = min(b[0] for b in body_bboxes)
+    by0 = min(b[1] for b in body_bboxes)
+    bx1 = max(b[2] for b in body_bboxes)
+    by1 = max(b[3] for b in body_bboxes)
+    body_extent = max(bx1 - bx0, by1 - by0)
+    if body_extent < 0.45 * glyph_extent_pt:
+        return set()
+    body_endpoints = [pt for v in body for pt in v.points_pt]
+    stripped: set[str] = set()
+    for vector in tiny_open:
+        p0, p1 = vector.points_pt[0], vector.points_pt[1]
+        shares_endpoint = any(
+            math.hypot(pt[0] - bp[0], pt[1] - bp[1]) <= 0.5
+            for pt in (p0, p1)
+            for bp in body_endpoints
+        )
+        if shares_endpoint:
+            continue
+        outside_body = any(
+            not (bx0 <= pt[0] <= bx1 and by0 <= pt[1] <= by1)
+            for pt in (p0, p1)
+        )
+        if outside_body:
+            stripped.add(vector.element_id)
+    if len(stripped) < 2:
+        return set()
+    return stripped
+
+
 def _strip_cluster_for_matching(
     cluster: _VectorCluster,
     *,
@@ -4028,6 +4081,15 @@ def _strip_cluster_for_matching(
             excluded.update(text_vector_ids)
             actions.append("stripped-text-glyphs")
         actions.append("recorded-stripped-text-tags")
+
+    peripheral_tags = _peripheral_stroked_tag_ids(
+        cluster,
+        excluded=excluded,
+        glyph_extent_pt=glyph_extent_pt,
+    )
+    if peripheral_tags and len(excluded | peripheral_tags) < len(cluster.vectors):
+        excluded.update(peripheral_tags)
+        actions.append("stripped-peripheral-stroked-tags")
 
     kept = [
         vector for vector in cluster.vectors

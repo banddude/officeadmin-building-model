@@ -14,7 +14,7 @@ from oabm.importers.pdf_electrical.importer import (
 
 
 def _write_schedule(path: Path, *, heading="LIGHTING FIXTURE SCHEDULE",
-                    rows=None, offset=(0, 0), rotate=0, merged_body=False):
+                    rows=None, offset=(0, 0), rotate=0, merged_body=False, outer_sheet_border=False):
     # Explicit expected content is authored here, independently of detection.
     if rows is None:
         rows = [(f"Q-{i + 1}", "WALL LIGHT") for i in range(30)]
@@ -30,6 +30,12 @@ def _write_schedule(path: Path, *, heading="LIGHTING FIXTURE SCHEDULE",
         DictionaryObject({NameObject("/F1"): writer._add_object(font)})})
     bottom = 700 - 20 * len(rows)
     commands = [f"q 1 0 0 1 {dx} {dy} cm", "0.5 w"]
+    if outer_sheet_border:
+        # Outer sheet border + title-block divider that strictly encloses the schedule.
+        for y in (10, 120, 790):
+            commands.append(f"10 {y} m 590 {y} l S")
+        for x in (10, 500, 590):
+            commands.append(f"{x} 10 m {x} 790 l S")
     for y in [760, 730, 700, *[700 - 20 * (i + 1) for i in range(len(rows))]]:
         commands.append(f"40 {y} m 450 {y} l S")
     for x in [40, 450]:
@@ -262,3 +268,17 @@ def test_zero_header_frame_does_not_split_merged_native_callbacks(tmp_path):
     rows, _, unresolved, _ = _parse(document)
     assert not rows
     assert any(item.get("header_candidate_count") == 0 for item in unresolved)
+
+
+def test_schedule_inside_sheet_border_selects_innermost_table(tmp_path):
+    """A full-sheet border enclosing a ruled schedule must not trigger boundary ambiguity."""
+    path = tmp_path / "bordered-schedule.pdf"
+    _write_schedule(path, rows=[("F-1", "2X4 TROFFER"), ("F-2", "WALL SCONCE")], outer_sheet_border=True)
+    document = extract_pdf(path)
+    tables = document.page_provenance[1]["lighting_schedule_tables"]
+    assert len(tables) == 1
+    assert "reason_code" not in tables[0]
+    rows, _, unresolved, _ = _parse(document, tables)
+    assert not unresolved
+    assert rows[(1, "F-1")].fields == {"tag": "F-1", "description": "2X4 TROFFER"}
+    assert rows[(1, "F-2")].fields == {"tag": "F-2", "description": "WALL SCONCE"}

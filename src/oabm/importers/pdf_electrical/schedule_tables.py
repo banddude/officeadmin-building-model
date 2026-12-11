@@ -16,6 +16,25 @@ def _clean(value: str) -> str:
     return " ".join(value.split())
 
 
+def _bbox_area(bbox: tuple[float, float, float, float]) -> float:
+    return max(0.0, bbox[2] - bbox[0]) * max(0.0, bbox[3] - bbox[1])
+
+
+def _strictly_encloses(
+    outer: tuple[float, float, float, float],
+    inner: tuple[float, float, float, float],
+    *,
+    tolerance_pt: float = 1.0,
+) -> bool:
+    return (
+        outer[0] <= inner[0] + tolerance_pt
+        and outer[1] <= inner[1] + tolerance_pt
+        and outer[2] >= inner[2] - tolerance_pt
+        and outer[3] >= inner[3] - tolerance_pt
+        and _bbox_area(outer) > _bbox_area(inner) + tolerance_pt
+    )
+
+
 def extract_schedule_tables(
     path: str | Path, *, texts: Sequence[Any], headings: Sequence[Any]
 ) -> dict[int, list[dict[str, Any]]]:
@@ -42,6 +61,20 @@ def extract_schedule_tables(
                 ]
                 if not candidates:
                     continue  # Unruled schedules retain the native text-column path.
+                if len(candidates) > 1:
+                    # A schedule placed inside a full-sheet border or title-block
+                    # frame matches both the schedule grid and the enclosing frame.
+                    # Keep only the innermost candidate table(s); non-nested
+                    # overlapping tables remain ambiguous and fail closed.
+                    candidates = [
+                        table
+                        for table in candidates
+                        if not any(
+                            other is not table
+                            and _strictly_encloses(table.bbox, other.bbox)
+                            for other in candidates
+                        )
+                    ]
                 if len(candidates) != 1:
                     result[number].append({
                         "heading_element_id": heading.element_id,

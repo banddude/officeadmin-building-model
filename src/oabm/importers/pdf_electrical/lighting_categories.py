@@ -29,11 +29,14 @@ def detect_category_legends(*, texts: Sequence[Any], clusters: Sequence[Any], ex
     claimed: set[str] = set()
     problems = []
     metadata = []
-    for heading in sorted((t for t in texts if api._lighting_heading_kind(t) == "lighting_legend"),
+    for heading in sorted((t for t in texts if api._lighting_heading_kind(t, allow_rcp_legend=False) == "lighting_legend"),
                           key=lambda t: (t.page, -t.y_pt, t.x_pt, t.element_id)):
+        vertical_span_pt = api._lighting_legend_vertical_span_pt(
+            heading, texts=texts, excluded_text_ids=excluded_text_ids,
+        )
         labels = [t for t in texts if t.page == heading.page and t.element_id not in excluded_text_ids
                   and t.element_id != heading.element_id
-                  and 0 < heading.y_pt - t.y_pt <= api._LIGHTING_LEGEND_VERTICAL_SPAN_PT
+                  and 0 < heading.y_pt - t.y_pt <= vertical_span_pt
                   and abs(t.x_pt - heading.x_pt) <= api._LIGHTING_LEGEND_HEADING_COLUMN_SPAN_PT
                   and api._normalize_lighting_tag(t.text) is None
                   and re.search(r"\b(?:LIGHT|LIGHTS|DOWNLIGHT|PENDANT|SCONCE|LUMINAIRE|LUMINAIRES|FIXTURE|FIXTURES)\b", t.text, re.I)]

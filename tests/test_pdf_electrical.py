@@ -8382,3 +8382,82 @@ def test_unframed_legend_symbol_column_excludes_unpaired_clusters():
     assert model.electrical_devices[0].device_type == "receptacle_duplex"
     pos = model.electrical_devices[0].attributes["pdf_electrical"]["source_position_pt"]
     assert pos["x"] > 300.0
+
+
+def test_lighting_heading_kind_accepts_rcp_legends_and_rejects_sentences():
+    from oabm.importers.pdf_electrical.importer import _lighting_heading_kind
+
+    def _obs(text: str) -> PdfTextObservation:
+        return PdfTextObservation(element_id="p1:t", page=1, text=text, x_pt=50.0, y_pt=500.0)
+
+    assert _lighting_heading_kind(_obs("CEILING REFLECTED LEGEND")) == "lighting_legend"
+    assert _lighting_heading_kind(_obs("RCP SYMBOL LEGEND")) == "lighting_legend"
+    assert _lighting_heading_kind(_obs("CEILING REFLECTED LEGEND"), allow_rcp_legend=False) is None
+    assert _lighting_heading_kind(_obs("LIGHTING LEGEND"), allow_rcp_legend=False) == "lighting_legend"
+    assert _lighting_heading_kind(_obs("Fixture note for legend matching.")) is None
+
+
+def test_tall_rcp_legend_recognizes_tagged_lighting_rows_and_preserves_general_symbols():
+    """A tall RCP legend (>190 pt of contiguous rows) should recognize tagged
+    lighting fixture rows near its bottom while keeping the heading available to
+    the general symbol legend matcher for pictorial rows."""
+    def _rect(eid: str, x: float, y: float, w: float, h: float) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)),
+            closed=True,
+        )
+
+    def _diamond(eid: str, cx: float, cy: float, r: float = 6.0) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((cx, cy + r), (cx + r, cy), (cx, cy - r), (cx - r, cy), (cx, cy + r)),
+            closed=True,
+        )
+
+    def _triangle(eid: str, x: float, y: float, size: float = 12.0) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x, y), (x + size, y), (x + size / 2.0, y + size), (x, y)),
+            closed=True,
+        )
+
+    texts = [
+        PdfTextObservation(element_id="p1:t0", page=1, text="RCP SYMBOL LEGEND", x_pt=40.0, y_pt=600.0, font_size_pt=12.0),
+        PdfTextObservation(element_id="p1:t1", page=1, text="WALL SWITCH", x_pt=95.0, y_pt=560.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t2", page=1, text="EXIT SIGN", x_pt=95.0, y_pt=520.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t3", page=1, text="GRID TILE PANEL", x_pt=95.0, y_pt=480.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t4", page=1, text="AIR SUPPLY VENT", x_pt=95.0, y_pt=440.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t5", page=1, text="AIR RETURN VENT", x_pt=95.0, y_pt=400.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t6", page=1, text="T1", x_pt=48.0, y_pt=360.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t7", page=1, text="RECESSED TROFFER", x_pt=95.0, y_pt=360.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t8", page=1, text="T2", x_pt=48.0, y_pt=330.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t9", page=1, text="LINEAR STRIP FIXTURE", x_pt=95.0, y_pt=330.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t10", page=1, text="T1", x_pt=350.0, y_pt=450.0, font_size_pt=9.0),
+    ]
+    vectors = [
+        _triangle("p1:v0", 49.0, 558.0, size=12.0),
+        _diamond("p1:v1", 55.0, 524.0, r=7.0),
+        _rect("p1:v2", 42.0, 356.0, 22.0, 12.0),
+        _rect("p1:v3", 42.0, 326.0, 26.0, 10.0),
+        _diamond("p1:v4", 420.0, 500.0, r=7.0),
+        _rect("p1:v5", 344.0, 446.0, 22.0, 12.0),
+    ]
+    doc = PdfElectricalDocument(
+        source_id="synthetic:tall-rcp-legend",
+        page_count=1,
+        texts=tuple(texts),
+        vectors=tuple(vectors),
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    pe = model.attributes["pdf_electrical"]
+    lr = pe["lighting_recognition"]
+    assert len(lr["legend_regions"]) == 1
+    assert set(lr["legend_regions"][0]["tags"]) == {"T1", "T2"}
+    assert lr["recognized_fixture_count"] == 1
+    device_types = {d.device_type for d in model.electrical_devices}
+    assert "luminaire" in device_types
+    assert "exit_sign" in device_types

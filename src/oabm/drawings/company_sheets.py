@@ -17,6 +17,11 @@ import unicodedata
 import os
 from pathlib import Path
 import re
+
+_WORD_WRAP_TOKEN_RE = re.compile(r' *[^ ]+| +$')
+_FONT_SUBSET_PREFIX_RE = re.compile(r'^[A-Z]{6}\+')
+_ASSET_PNG_PATH_RE = re.compile(r'assets/[0-9a-f]{64}\.png')
+_SHA256_HEX_RE = re.compile(r'[0-9a-f]{64}')
 from types import MappingProxyType
 from typing import Mapping
 import xml.etree.ElementTree as ET
@@ -343,7 +348,7 @@ def _el(parent,tag,**attrs):
 def _rows(text, width, size, weight=400):
     _printable(text)
     result=[]; current=''
-    for word in re.findall(r' *[^ ]+| +$',text):
+    for word in _WORD_WRAP_TOKEN_RE.findall(text):
         if _advance(word,size,weight)>width:
             raise ValueError('text token exceeds measured cell capacity; shorten or widen the rail')
         candidate=current+word
@@ -552,7 +557,7 @@ def _pdf(sheets, svgs, title):
             if element.tag not in {f'{{{SVG}}}text',f'{{{SVG}}}tspan'}:continue
             if _owned_svg_text(element).strip():
                 expected_fonts.add(_font(element.get('font-family','Liberation Sans'),int(element.get('font-weight','400')))[3])
-        actual_fonts={re.sub(r'^[A-Z]{6}\+','',str(font.get_object()['/BaseFont']).removeprefix('/'))
+        actual_fonts={_FONT_SUBSET_PREFIX_RE.sub('',str(font.get_object()['/BaseFont']).removeprefix('/'))
                       for font in page['/Resources'].get('/Font',{}).values()}
         if actual_fonts!=expected_fonts:
             raise ValueError(f'PDF font substitution: expected {sorted(expected_fonts)}, embedded {sorted(actual_fonts)}; install matching fonts before delivery')
@@ -711,7 +716,7 @@ def rebuild_company_sheet_set(delivery, *, output_directory):
             raise ValueError('invalid portable logo owner')
         for value in owner.get('logos',{}).values():
             if value is None:continue
-            if not isinstance(value,str) or not re.fullmatch(r'assets/[0-9a-f]{64}\.png',value):
+            if not isinstance(value,str) or not _ASSET_PNG_PATH_RE.fullmatch(value):
                 raise ValueError('portable logo must be a receipted content-addressed asset')
             name='inputs/'+value
             receipted(name)
@@ -728,7 +733,7 @@ def rebuild_company_sheet_set(delivery, *, output_directory):
         assets=[]
         for image in row.get('images',()):
             digest=image.get('sha256')
-            if not isinstance(digest,str) or not re.fullmatch('[0-9a-f]{64}',digest):raise ValueError('invalid image SHA256')
+            if not isinstance(digest,str) or not _SHA256_HEX_RE.fullmatch(digest):raise ValueError('invalid image SHA256')
             name=image.get('path')
             if name!=f'inputs/assets/{digest}.png' or name not in receipts:raise ValueError('image must reference its receipted retained asset')
             receipt=receipts[name]

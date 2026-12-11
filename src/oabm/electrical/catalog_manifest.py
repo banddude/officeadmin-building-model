@@ -8,6 +8,11 @@ import ipaddress
 import json
 import math
 import re
+
+_INVALID_PERCENT_ENC_RE = re.compile(r'%(?![0-9A-Fa-f]{2})')
+_IPV4_LIKE_HOST_RE = re.compile(r'[0-9.]+')
+_DNS_LABEL_RE = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?')
+_ISO_DATE_UTC_RE = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?")
 from urllib.parse import urlsplit
 
 from oabm.model import (AcceptedODRange, CatalogProduct, ContractError, Provenance, Size3)
@@ -69,7 +74,7 @@ def _field_provenance(records, allowed, label):
 
 
 def _https_url(value):
-    _require(not any(c.isspace() for c in value) and not re.search(r'%(?![0-9A-Fa-f]{2})', value),
+    _require(not any(c.isspace() for c in value) and not _INVALID_PERCENT_ENC_RE.search(value),
              "malformed URL")
     try:
         url = urlsplit(value)
@@ -84,9 +89,9 @@ def _https_url(value):
         except ValueError:
             # A colon or dotted all-numeric host is an invalid IP literal, not a
             # DNS name to fall back to. Other hosts use bounded IDNA/DNS labels.
-            _require(':' not in host and not re.fullmatch(r'[0-9.]+', host), "invalid source hostname")
+            _require(':' not in host and not _IPV4_LIKE_HOST_RE.fullmatch(host), "invalid source hostname")
             ascii_host = host.encode('idna').decode('ascii').removesuffix('.')
-            _require(len(ascii_host) <= 253 and all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', label)
+            _require(len(ascii_host) <= 253 and all(_DNS_LABEL_RE.fullmatch(label)
                 for label in ascii_host.split('.')), "invalid source hostname")
     except (ValueError, UnicodeError) as error:
         if isinstance(error, ContractError):
@@ -139,7 +144,7 @@ def _validate(document):
             _text(source["revision"])
         _hash(source["sha256"])
         _https_url(source["url"])
-        _require(re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?", source["retrieved_at"]),
+        _require(_ISO_DATE_UTC_RE.fullmatch(source["retrieved_at"]),
                  "retrieval date or UTC timestamp required")
         try:
             datetime.fromisoformat(source["retrieved_at"].replace("Z", "+00:00"))
@@ -231,7 +236,7 @@ def _validate_v2(document):
             _text(source["revision"])
         _hash(source["sha256"])
         _https_url(source["url"])
-        _require(re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?", source["retrieved_at"]),
+        _require(_ISO_DATE_UTC_RE.fullmatch(source["retrieved_at"]),
                  "retrieval date or UTC timestamp required")
         try:
             datetime.fromisoformat(source["retrieved_at"].replace("Z", "+00:00"))

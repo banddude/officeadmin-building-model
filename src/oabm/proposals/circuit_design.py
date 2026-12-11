@@ -491,10 +491,12 @@ class CircuitProposalRun(Portable):
         start,finish=self.attempts
         if (start.phase,finish.phase)!=('start','finish') or start.attempt_id!=finish.attempt_id or start.reason!=finish.reason:
             raise ContractError('circuit receipt pair mismatch')
+        request_fp=digest(_invocation(self.request))
+        policy_fp=self.policy.fingerprint
         for row in self.attempts:
-            if (row.request_fingerprint!=digest(_invocation(self.request)) or row.policy_fingerprint!=self.policy.fingerprint
+            if (row.request_fingerprint!=request_fp or row.policy_fingerprint!=policy_fp
                     or row.role!=self.policy.role or row.endpoint!=self.policy.endpoint):raise ContractError('circuit trusted dispatch binding mismatch')
-        if self.request.routing_policy_fingerprint!=self.policy.fingerprint or datetime.fromisoformat(finish.timestamp_utc)<datetime.fromisoformat(start.timestamp_utc):
+        if self.request.routing_policy_fingerprint!=policy_fp or datetime.fromisoformat(finish.timestamp_utc)<datetime.fromisoformat(start.timestamp_utc):
             raise ContractError('stale circuit policy or receipt time')
         success=finish.status=='completed'
         if self.selected_attempt_id!=(finish.attempt_id if success else None):raise ContractError('selected circuit response contradicts receipt')
@@ -510,17 +512,25 @@ class CircuitProposalRun(Portable):
         return CircuitProposalOutput.from_json(self.attempts[-1].raw_output)
     @property
     def provenance(self):
+        output=self.output
         return Provenance(source_kind='ai-circuit-proposal',source_id=self.request.fingerprint,
-            source_element_id=self.selected_attempt_id,derivation='inferred',confidence=min((d.confidence for d in self.output.devices),default=0.),
-            attributes={'output_fingerprint':self.output.fingerprint,'configured_endpoint':_portable(self.policy.endpoint),
+            source_element_id=self.selected_attempt_id,derivation='inferred',confidence=min((d.confidence for d in output.devices),default=0.),
+            attributes={'output_fingerprint':output.fingerprint,'configured_endpoint':_portable(self.policy.endpoint),
                 'transport_reported_model_id':self.attempts[-1].resolved_model_id,'accepted':False,'review_state':'pending'})
 
 
 
 def _invocation(request):
-    from .circuit_transport import circuit_output_schema, circuit_transport_prompt, TRANSPORT_VERSION
-    prompt=circuit_transport_prompt(request);schema=circuit_output_schema(request)
-    return {'request':request.to_dict(),'transport':{'version':TRANSPORT_VERSION,'prompt':prompt,
+    from .circuit_transport import (
+        _circuit_output_schema_validated,
+        _circuit_transport_prompt_validated,
+        TRANSPORT_VERSION,
+    )
+    data=_portable(request) if type(request) is CircuitProposalRequest else request.to_dict()
+    request=CircuitProposalRequest.from_dict(data)
+    prompt=_circuit_transport_prompt_validated(request, data)
+    schema=_circuit_output_schema_validated(request)
+    return {'request':data,'transport':{'version':TRANSPORT_VERSION,'prompt':prompt,
         'output_schema':schema,'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest(),
         'schema_fingerprint':digest(schema)}}
 
@@ -528,12 +538,13 @@ def dispatch_circuit_proposal(request, policy, *, review_policy, model, review, 
     if not isinstance(request,CircuitProposalRequest) or not isinstance(policy,CircuitRoutingPolicy) or not isinstance(review_policy,CircuitReviewPolicy):raise ContractError('typed circuit task, routing and review policies required')
     if not isinstance(journal,AttemptJournal):raise ContractError('durable circuit attempt journal required')
     _fresh_journal(journal)
-    request=CircuitProposalRequest.from_dict(request.to_dict());policy=CircuitRoutingPolicy.from_dict(policy.to_dict())
-    review_policy=CircuitReviewPolicy.from_dict(review_policy.to_dict())
+    request=CircuitProposalRequest.from_dict(_portable(request));policy=CircuitRoutingPolicy.from_dict(_portable(policy))
+    review_policy=CircuitReviewPolicy.from_dict(_portable(review_policy))
     request.validate_inputs(model=model,review=review,placement=placement,policy=policy,review_policy=review_policy,
                             images=images,documents=documents,policy_documents=policy_documents)
+    invocation=_invocation(request)
     common=dict(attempt_id=stable_id('circuit-attempt',f'{journal.run_id}:{len(journal.receipts)}'),role=policy.role,
-        endpoint=policy.endpoint,request_fingerprint=digest(_invocation(request)),policy_fingerprint=policy.fingerprint,reason=policy.mode+':circuit_primary')
+        endpoint=policy.endpoint,request_fingerprint=digest(invocation),policy_fingerprint=policy.fingerprint,reason=policy.mode+':circuit_primary')
     _fresh_journal(journal,claim=True)
     start=AttemptReceipt(**common,phase='start',status='started',timestamp_utc=datetime.now(timezone.utc).isoformat())
     journal.append(start)
@@ -541,10 +552,10 @@ def dispatch_circuit_proposal(request, policy, *, review_policy, model, review, 
     try:
         adapter=adapters.get(policy.endpoint.adapter_id)
         if not callable(adapter):raise ContractError('configured circuit adapter absent')
-        response=adapter(_invocation(request),images=dict(images),provider_id=policy.endpoint.provider_id,
+        response=adapter(invocation,images=dict(images),provider_id=policy.endpoint.provider_id,
             model_alias=policy.endpoint.model_alias,prompt_version=request.prompt_version)
         if not isinstance(response,CircuitAdapterReply):raise ContractError('circuit adapter requires transport metadata reply')
-        reply=CircuitAdapterReply.from_dict(response.to_dict())
+        reply=CircuitAdapterReply.from_dict(_portable(response))
         if policy.expected_model_id is not None and reply.resolved_model_id!=policy.expected_model_id:
             status='identity_mismatch';error='expected_resolved_model_identity_missing_or_mismatched'
         else:
@@ -600,49 +611,55 @@ class CompiledCircuitProposal:
 
 def compile_circuit_review(run, decision, *, review_policy, model, review, placement, images, documents, policy_documents, journal_path):
     if not isinstance(run,CircuitProposalRun) or not isinstance(decision,CircuitReviewDecision) or not isinstance(review_policy,CircuitReviewPolicy):raise ContractError('typed pending run and independent review required')
-    run=CircuitProposalRun.from_dict(run.to_dict());decision=CircuitReviewDecision.from_dict(decision.to_dict())
-    review_policy=CircuitReviewPolicy.from_dict(review_policy.to_dict())
+    run=CircuitProposalRun.from_dict(_portable(run));decision=CircuitReviewDecision.from_dict(_portable(decision))
+    review_policy=CircuitReviewPolicy.from_dict(_portable(review_policy))
     if run.policy.mode!='strong_baseline' or run.selected_attempt_id is None:raise ContractError('only a completed strong baseline can enter reviewed design')
     if AttemptJournal.read(journal_path)!=run.attempts:raise ContractError('circuit execution journal differs from reviewed run')
     run.request.validate_inputs(model=model,review=review,placement=placement,policy=run.policy,review_policy=review_policy,
         images=images,documents=documents,policy_documents=policy_documents)
-    if (decision.action!='approve' or decision.run_fingerprint!=run.fingerprint or decision.request_fingerprint!=run.request.fingerprint
-            or decision.output_fingerprint!=run.output.fingerprint or decision.review_policy_fingerprint!=review_policy.fingerprint):
+    run_request_fp=run.request.fingerprint
+    run_output=run.output
+    run_output_fp=run_output.fingerprint
+    review_policy_fp=review_policy.fingerprint
+    if (decision.action!='approve' or decision.run_fingerprint!=run.fingerprint or decision.request_fingerprint!=run_request_fp
+            or decision.output_fingerprint!=run_output_fp or decision.review_policy_fingerprint!=review_policy_fp):
         raise ContractError('unapproved or stale circuit review binding')
     authority=next((a for a in review_policy.authorities if a.id==decision.actor_id and a.kind==decision.actor_kind),None)
     if authority is None:raise ContractError('review actor is not authorized by trusted caller policy')
     decision.selection.validate_for(run.request)
-    if not {digest(m.to_dict()) for m in run.output.missing_inputs}<={digest(m.to_dict()) for m in decision.selection.missing_inputs}:
+    if not {digest(m.to_dict()) for m in run_output.missing_inputs}<={digest(m.to_dict()) for m in decision.selection.missing_inputs}:
         raise ContractError('review cannot erase missing facts; recapture with new evidence')
     selection=decision.selection
     profile=next((p for p in run.request.profiles if p.id==selection.profile_id),None)
     connectors={c.id:c for c in run.request.connectors}
     chosen=[connectors[d.connector_id] for d in selection.devices if d.status=='grouped']
     request_id=stable_id('reviewed-circuit-proposal',f'{model.model_id}:{decision.decision_id}')
+    run_prov=run.provenance
+    profile_fp=None if profile is None else digest(profile.to_dict())
     document={'version':VERSION,'kind':'authorized-preliminary-circuit-design','source_observed':False,
         'actor':authority.to_dict(),'human_confirmation':authority.kind=='human',
-        'ai_run':run.to_dict(),'ai_provenance':_portable(run.provenance),'review':decision.to_dict(),
+        'ai_run':run.to_dict(),'ai_provenance':_portable(run_prov),'review':decision.to_dict(),
         'review_policy':review_policy.to_dict(),'request_id':request_id,
-        'selected_profile_fingerprint':None if profile is None else digest(profile.to_dict()),
+        'selected_profile_fingerprint':profile_fp,
         'selected_connector_fingerprints':{c.id:digest(c.to_dict()) for c in chosen}}
     payload=json.dumps(document,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
     sha=hashlib.sha256(payload).hexdigest()
     evidence=PlacementEvidence(source_id=decision.decision_id,document_sha256=sha,kind='project_decision',
         locator='Exact authorized review of bounded circuit choices and explicit edits.',
         provenance=Provenance(source_kind='trusted-circuit-review',source_id=decision.decision_id,source_element_id=authority.id,
-            derivation='user',confidence=min(decision.confidence,run.provenance.confidence),
+            derivation='user',confidence=min(decision.confidence,run_prov.confidence),
             attributes={'actor_kind':authority.kind,'human_confirmation':authority.kind=='human',
                 'authorization_document_sha256':authority.authorization_document_sha256,
                 'agent_configuration_fingerprint':authority.configuration_fingerprint,
-                'ai_request_fingerprint':run.request.fingerprint,'ai_output_fingerprint':run.output.fingerprint,
-                'execution_fingerprint':digest(_invocation(run.request)),
-                'selected_profile_fingerprint':None if profile is None else digest(profile.to_dict()),
+                'ai_request_fingerprint':run_request_fp,'ai_output_fingerprint':run_output_fp,
+                'execution_fingerprint':run.attempts[0].request_fingerprint,
+                'selected_profile_fingerprint':profile_fp,
                 'missing_inputs':[m.to_dict() for m in selection.missing_inputs],
                 'meaning':'Explicit caller-authorized design instruction; not source observation or reviewer authentication.'}))
-    authorization=PlacementEvidence(source_id=review_policy.fingerprint,
+    authorization=PlacementEvidence(source_id=review_policy_fp,
         document_sha256=authority.authorization_document_sha256,kind='project_decision',
         locator='Caller-supplied review authorization for this exact actor configuration and choice policy.',
-        provenance=Provenance(source_kind='circuit-review-authorization',source_id=review_policy.fingerprint,
+        provenance=Provenance(source_kind='circuit-review-authorization',source_id=review_policy_fp,
             source_element_id=authority.id,derivation='user',confidence=decision.confidence,
             attributes={'actor_kind':authority.kind,'human_confirmation':authority.kind=='human',
                 'agent_configuration_fingerprint':authority.configuration_fingerprint}))

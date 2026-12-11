@@ -60,8 +60,11 @@ def digest(value):
     return hashlib.sha256(_json(value).encode()).hexdigest()
 
 
+_HEX64_RE = re.compile('[0-9a-f]{64}')
+
+
 def fingerprint(value, label):
-    if not isinstance(value, str) or re.fullmatch('[0-9a-f]{64}', value) is None:
+    if not isinstance(value, str) or _HEX64_RE.fullmatch(value) is None:
         raise ContractError(f'{label} must be lowercase SHA-256 hex')
 
 
@@ -92,11 +95,9 @@ class Portable:
         if not isinstance(value, str) or len(value.encode()) > MAX_DOCUMENT_BYTES:
             raise ContractError('proposal JSON exceeds bounded byte budget')
         def pairs(items):
-            result = {}
-            for key, item in items:
-                if key in result:
-                    raise ContractError('duplicate proposal JSON key')
-                result[key] = item
+            result = dict(items)
+            if len(result) != len(items):
+                raise ContractError('duplicate proposal JSON key')
             return result
         def constant(value):
             raise ContractError('nonfinite proposal JSON number')

@@ -339,11 +339,13 @@ class BuildingAssemblyPresetCatalog:
     def from_json(cls, payload: str | bytes) -> "BuildingAssemblyPresetCatalog":
         """Strictly decode catalog JSON, rejecting duplicate keys and unknown fields."""
         def unique_pairs(rows):
-            document = {}
-            for key, value in rows:
-                if key in document:
-                    raise ContractError(f"duplicate catalog JSON key {key!r}")
-                document[key] = value
+            document = dict(rows)
+            if len(document) != len(rows):
+                seen = set()
+                for key, _ in rows:
+                    if key in seen:
+                        raise ContractError(f"duplicate catalog JSON key {key!r}")
+                    seen.add(key)
             return document
 
         try:

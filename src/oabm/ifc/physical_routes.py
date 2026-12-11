@@ -64,10 +64,8 @@ def decode_route_payload(raw):
     try:
         raw=bounded_source_json(raw)
         def unique(pairs):
-            result={}
-            for key,value in pairs:
-                if key in result: raise ValueError('duplicate route metadata key')
-                result[key]=value
+            result=dict(pairs)
+            if len(result)!=len(pairs): raise ValueError('duplicate route metadata key')
             return result
         exact=json.loads(raw,parse_float=_physical_json_float,object_pairs_hook=unique)
         if isinstance(exact,dict) and exact.get('geometry_kind')=='line_arc_v1':

@@ -42,11 +42,13 @@ def _sha(data):
 
 def _decode(data):
     def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ContractError(f"duplicate delivery option key: {key}")
-            result[key] = value
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            seen = set()
+            for key, _ in pairs:
+                if key in seen:
+                    raise ContractError(f"duplicate delivery option key: {key}")
+                seen.add(key)
         return result
     try:
         return json.loads(data, object_pairs_hook=unique)

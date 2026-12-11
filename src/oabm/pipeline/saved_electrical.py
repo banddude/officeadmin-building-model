@@ -43,11 +43,9 @@ def _json(value):
 
 def _decode(data):
     def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ContractError("duplicate JSON key")
-            result[key] = value
+        result = dict(items)
+        if len(result) != len(items):
+            raise ContractError("duplicate JSON key")
         return result
     def constant(value):
         raise ContractError("nonfinite JSON number")

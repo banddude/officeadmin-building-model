@@ -5,7 +5,7 @@ SymbolRequest/Output and the source-bound dispatcher remain authoritative.
 """
 from __future__ import annotations
 
-from copy import deepcopy
+from oabm._fast_asdict import fast_json_copy as deepcopy
 from typing import Any, Mapping
 
 from .symbols import CATEGORIES, SymbolRequest

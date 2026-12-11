@@ -6,7 +6,7 @@ to be installed merely because it appeared in the design.
 """
 from __future__ import annotations
 
-from copy import deepcopy
+from oabm._fast_asdict import fast_json_copy as deepcopy
 import hashlib
 import json
 import re

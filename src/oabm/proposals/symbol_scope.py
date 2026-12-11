@@ -5,7 +5,7 @@ The existing importer status vocabulary is reused by the canonical adapter.
 """
 from __future__ import annotations
 
-import copy
+from oabm._fast_asdict import fast_json_copy
 from dataclasses import dataclass
 
 from oabm.model import ContractError, Provenance, stable_id
@@ -166,7 +166,7 @@ def source_scope_provenance(proposals):
                         'source_proposal_id':row['proposal_id'],
                         'document_sha256':source['document_sha256'],
                         'image_sha256':image['sha256'], 'image_id':image['id'],
-                        'source_image':copy.deepcopy(image),
+                        'source_image':fast_json_copy(image),
                         'claim':claim.to_dict(), 'evidence':evidence.to_dict(),
                         'request_fingerprint':row['request_fingerprint'],
                         'result_fingerprint':row['result_fingerprint']}))

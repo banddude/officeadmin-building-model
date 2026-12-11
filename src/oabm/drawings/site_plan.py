@@ -6,7 +6,7 @@ uses the existing DrawingSet representation and does not write canonical data.
 from __future__ import annotations
 
 import argparse
-import copy
+from oabm._fast_asdict import fast_json_copy
 from dataclasses import replace
 import json
 import math
@@ -517,7 +517,7 @@ def _render_site_body_fit(request, sheet, *, graphics=None, include_legend=True)
     role=settings.get("presentation_role","overview")
     if not isinstance(role,str) or role not in {"overview","detail"}:
         raise ValueError("presentation_role: use overview or detail")
-    scope_request=copy.deepcopy(request)
+    scope_request=fast_json_copy(request)
     supplied_features=request.get("features")
     if not isinstance(supplied_features,list):
         raise ValueError("features: supply an explicit list")
@@ -883,7 +883,7 @@ def _render_drafted_site_body(request,sheet,graphics):
     items=[];paths={};metrics={};audits={};transforms={};views=[];placements=[]
     overview=tuple(graphics["overview_bounds_mm"])
     overview_sheet=replace(sheet,drawing_bounds_mm=(overview[0],overview[1]+14,overview[2],overview[3]-12))
-    overview_request=copy.deepcopy(request)
+    overview_request=fast_json_copy(request)
     overview_request["drawing"]["placement_mm"]=[overview[0]+2,overview[1]+16]
     result=_render_site_body_fit(overview_request,overview_sheet,graphics=graphics,include_legend=False)
     selected_scale=result[3]["presentation"]["selected_scale"]
@@ -982,7 +982,7 @@ def _render_drafted_site_body(request,sheet,graphics):
     for detail in graphics["detail_views"]:
         box=tuple(detail["bounds_mm"])
         content=(box[0]+2,box[1]+14,box[2]-2,box[3]-2)
-        detail_request=copy.deepcopy(request)
+        detail_request=fast_json_copy(request)
         detail_request["features"]=[row for row in request["features"] if row["id"] in detail["feature_ids"]]
         for key in ("scale_mode","allowed_scales","allowed_legend_columns","detail_feature_ids"):
             detail_request["drawing"].pop(key,None)
@@ -1087,7 +1087,7 @@ def _render_drafted_site_body(request,sheet,graphics):
     audit["presentation"]["sheet_scale_label"]="AS NOTED" if len({view["scale"] for view in transforms.values()})>1 else f"1:{selected_scale:g}"
     audit["presentation"]["view_scales"]={key:value["scale"] for key,value in transforms.items()}
     audit["presentation"]["placement_policy"]="caller-supplied drafting viewports"
-    audit["drafting"]={"version":"site-drafting-v1","graphics":copy.deepcopy(graphics),"views":transforms,
+    audit["drafting"]={"version":"site-drafting-v1","graphics":fast_json_copy(graphics),"views":transforms,
         "view_audits":audits,"explicitly_unlabelled_feature_ids":[row["id"] for row in request["features"] if row["id"] not in graphics["label_feature_ids"]],
         "source_geometry_modified":False,"historical_reference_geometry_used":False,"visual_review":"pending",
         "focus_annotations":focus_annotations,

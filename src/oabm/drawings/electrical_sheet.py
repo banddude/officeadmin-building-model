@@ -7,7 +7,7 @@ and identities separate; shared company-sheet export owns publication.
 from __future__ import annotations
 from oabm._fast_asdict import fast_asdict as asdict
 from dataclasses import dataclass, replace
-import copy
+from oabm._fast_asdict import fast_json_copy
 import hashlib
 import html
 import json
@@ -128,7 +128,7 @@ def build_electrical_sheet_bodies(model,sheets,*,plan):
     if tuple(s.id for s in sheets)!=plan.sheet_ids or any(tuple(s.drawing_bounds_mm)!=plan.drawing_bounds_mm for s in sheets):
         raise ValueError('electrical composition shared sheets/bounds differ from sealed plan')
     sld_count=len(plan.sld_layout['pages'])
-    bodies,sld_map=build_single_line_bodies(model,sheets[:sld_count],layout=copy.deepcopy(plan.sld_layout),sheet_index=list(plan.sheet_ids))
+    bodies,sld_map=build_single_line_bodies(model,sheets[:sld_count],layout=fast_json_copy(plan.sld_layout),sheet_index=list(plan.sheet_ids))
     panel_by_id={page['sheet_id']:page for page in plan.panel_pages}
     pages={page['id']:page for page in plan.sld_layout['pages']}
     merged={};coverage={}

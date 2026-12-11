@@ -7,7 +7,7 @@ multiple-detail slots are optional explicit inputs.
 from __future__ import annotations
 from oabm.model import reject_physical_routes
 import argparse
-import copy
+from oabm._fast_asdict import fast_json_copy
 from oabm._fast_asdict import fast_asdict as asdict
 import os
 from pathlib import Path
@@ -31,7 +31,7 @@ def _write_portable_inputs(root, request_path, request, inputs, resolved, paths,
     the original profile/job/sheet precedence rather than flattening it.
     """
     root.mkdir()
-    portable=copy.deepcopy(request)
+    portable=fast_json_copy(request)
     files={'model':'model.json','cover':'cover.json','details':'details.json',
            'site':'site.json','site_graphics':'site-graphics.json','settings':'settings.json'}
     for key,name in files.items():

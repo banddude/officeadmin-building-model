@@ -399,7 +399,7 @@ class SymbolRule:
 
 
 DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
-    SymbolRule(r"\b(?:PANEL|PNL)\b", "equipment", "panelboard", 0.98),
+    SymbolRule(r"\b(?:PANEL|PANELBOARDS?|PNL)\b", "equipment", "panelboard", 0.98),
     SymbolRule(r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\b", "equipment", "switchboard", 0.97),
     SymbolRule(r"\b(?:XFMR|TRANSFORMER)\b", "equipment", "transformer", 0.97),
     SymbolRule(r"\b(?:EVSE|CHARGER)[A-Z0-9]*\b", "device", "evse", 0.98),
@@ -507,6 +507,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     # "RECESSED" is not a receptacle abbreviation.
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b)"
+        r"(?!.*\bSPECIAL\s+PURPOSE\s+(?:OUTLET|RECEPTACLE)\b)"
         r"(?!.*\b(?:DUPLEX|QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b)"
         r".*\b(?:GFCI|GFI|RECEPTACLE|RECEPT|DUPLEX|REC(?!ESS))[A-Z0-9]*\b",
         "device",

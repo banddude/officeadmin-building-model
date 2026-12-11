@@ -2487,19 +2487,31 @@ def _search(
     # are bounded and preserve the original directed-edge diagnostics.
     point_at = lru_cache(maxsize=65536)(point_at)
     check_edge = lru_cache(maxsize=65536)(check_edge)
+    has_allowed_domain = geometry.allowed_domain is not None
+    has_required = bool(geometry.required)
+    max_bends = options.max_bends
+    bend_penalty = options.bend_penalty_m
+    start_turns = (
+        tuple(_is_turn(start_vector, vec) for vec in _DIRECTION_VECTORS)
+        if start_stub_exists
+        else None
+    )
+    nx, ny, nz = len(xs), len(ys), len(zs)
+    heappop = heapq.heappop
+    heappush = heapq.heappush
+    best_get = best.get
 
     while heap:
-        cost, _, _, _, _, _, _, state = heapq.heappop(heap)
-        if cost > best.get(state, math.inf) + 1e-12:
+        cost, _, _, _, _, _, _, state = heappop(heap)
+        if cost > best_get(state, math.inf) + 1e-12:
             continue
         if cost >= best_goal_cost - 1e-12:
             break
         node, prev_code, bends, mask = state
-        if geometry.allowed_domain is not None and _dominated_route_state(
+        if has_allowed_domain and _dominated_route_state(
             frontiers.get((node, prev_code, mask), ()), bends, cost, strict=True
         ):
             continue
-        point = point_at(node)
 
         if node == end_node:
             final_mask = _required_mask(mask, end_anchor, end, geometry.required)
@@ -2511,52 +2523,65 @@ def _search(
                 elif prev_code == -1:
                     prior_vector = None
                 else:
-                    prior_vector = _direction_vector(prev_code)
+                    prior_vector = _DIRECTION_VECTORS[prev_code]
                 turn = _is_turn(prior_vector, terminal_vector)
                 terminal_bends += 1 if turn else 0
-                if options.max_bends is not None and terminal_bends > options.max_bends:
+                if max_bends is not None and terminal_bends > max_bends:
                     pass
                 else:
                     terminal_cost += _edge_base_cost(end_anchor, end, geometry, options)
                     if turn:
-                        terminal_cost += options.bend_penalty_m
+                        terminal_cost += bend_penalty
             if final_mask == full_required_mask and (
-                options.max_bends is None or terminal_bends <= options.max_bends
+                max_bends is None or terminal_bends <= max_bends
             ):
                 if terminal_cost < best_goal_cost - 1e-12:
                     best_goal_cost = terminal_cost
                     best_goal_state = state
 
-        if prev_code == -2:
-            prior_vector = start_vector
-        elif prev_code == -1:
-            prior_vector = None
-        else:
-            prior_vector = _direction_vector(prev_code)
+        point = point_at(node) if has_required else None
+        ix, iy, iz = node
+        # Emit neighbors in exact coordinate-first order (identical to sorting by next_node).
+        neighbors = []
+        if ix > 0:
+            neighbors.append(((ix - 1, iy, iz), 1))
+        if iy > 0:
+            neighbors.append(((ix, iy - 1, iz), 3))
+        if iz > 0:
+            neighbors.append(((ix, iy, iz - 1), 5))
+        if iz + 1 < nz:
+            neighbors.append(((ix, iy, iz + 1), 4))
+        if iy + 1 < ny:
+            neighbors.append(((ix, iy + 1, iz), 2))
+        if ix + 1 < nx:
+            neighbors.append(((ix + 1, iy, iz), 0))
 
-        for next_node, direction_code in _neighbors(node, xs, ys, zs):
+        for next_node, direction_code in neighbors:
             clear, blocked_ids, edge_cost = check_edge(node, next_node)
             if not clear:
-                considered_blockers.update(blocked_ids)
+                if blocked_ids:
+                    considered_blockers.update(blocked_ids)
                 continue
-            next_vector = _direction_vector(direction_code)
-            turn = _is_turn(prior_vector, next_vector)
+            if prev_code >= 0:
+                turn = prev_code != direction_code
+            elif prev_code == -1:
+                turn = False
+            else:
+                turn = start_turns[direction_code]  # type: ignore[index]
             next_bends = bends + (1 if turn else 0)
-            if options.max_bends is not None and next_bends > options.max_bends:
+            if max_bends is not None and next_bends > max_bends:
                 continue
             next_mask = (
                 _required_mask(mask, point, point_at(next_node), geometry.required)
-                if geometry.required
+                if has_required
                 else mask
             )
-            next_cost = cost + edge_cost
-            if turn:
-                next_cost += options.bend_penalty_m
+            next_cost = cost + edge_cost + (bend_penalty if turn else 0.0)
             next_state = (next_node, direction_code, next_bends, next_mask)
-            old_cost = best.get(next_state)
+            old_cost = best_get(next_state)
             if old_cost is None or next_cost < old_cost - 1e-12:
-                frontier_key = (next_node, direction_code, next_mask)
-                if geometry.allowed_domain is not None:
+                if has_allowed_domain:
+                    frontier_key = (next_node, direction_code, next_mask)
                     frontier = frontiers.get(frontier_key, ())
                     if _dominated_route_state(frontier, next_bends, next_cost):
                         continue
@@ -2564,17 +2589,17 @@ def _search(
                         (old_bends, old_value) for old_bends, old_value in frontier
                         if not (next_bends <= old_bends and next_cost <= old_value)
                     ] + [(next_bends, next_cost)]
-                if (
-                    geometry.allowed_domain is not None
-                    and pushed_states >= _MAX_ALLOWED_DOMAIN_SEARCH_STATES
-                ):
-                    raise RoutingError(
-                        "allowed route domain search exceeded the bounded "
-                        f"state limit ({_MAX_ALLOWED_DOMAIN_SEARCH_STATES})"
-                    )
+                    if pushed_states >= _MAX_ALLOWED_DOMAIN_SEARCH_STATES:
+                        raise RoutingError(
+                            "allowed route domain search exceeded the bounded "
+                            f"state limit ({_MAX_ALLOWED_DOMAIN_SEARCH_STATES})"
+                        )
                 best[next_state] = next_cost
                 predecessor[next_state] = state
-                _push(heap, next_cost, next_state)
+                heappush(
+                    heap,
+                    (next_cost, next_bends, next_node[0], next_node[1], next_node[2], direction_code, next_mask, next_state),
+                )
                 pushed_states += 1
 
     if best_goal_state is None:
@@ -2636,21 +2661,19 @@ def _neighbors(
     zs: tuple[float, ...],
 ):
     ix, iy, iz = node
-    candidates = []
-    if ix > 0:
-        candidates.append(((ix - 1, iy, iz), 1))  # -X
-    if ix + 1 < len(xs):
-        candidates.append(((ix + 1, iy, iz), 0))  # +X
-    if iy > 0:
-        candidates.append(((ix, iy - 1, iz), 3))  # -Y
-    if iy + 1 < len(ys):
-        candidates.append(((ix, iy + 1, iz), 2))  # +Y
-    if iz > 0:
-        candidates.append(((ix, iy, iz - 1), 5))  # -Z
-    if iz + 1 < len(zs):
-        candidates.append(((ix, iy, iz + 1), 4))  # +Z
     # Coordinate-first ordering makes equal-cost ties independent of input list order.
-    yield from sorted(candidates, key=lambda item: item[0])
+    if ix > 0:
+        yield ((ix - 1, iy, iz), 1)  # -X
+    if iy > 0:
+        yield ((ix, iy - 1, iz), 3)  # -Y
+    if iz > 0:
+        yield ((ix, iy, iz - 1), 5)  # -Z
+    if iz + 1 < len(zs):
+        yield ((ix, iy, iz + 1), 4)  # +Z
+    if iy + 1 < len(ys):
+        yield ((ix, iy + 1, iz), 2)  # +Y
+    if ix + 1 < len(xs):
+        yield ((ix + 1, iy, iz), 0)  # +X
 
 
 def _point_for(node, xs, ys, zs) -> Point3:
@@ -3094,15 +3117,18 @@ def _vector(a: Point3, b: Point3) -> tuple[float, float, float]:
     return (dx / length, dy / length, dz / length)
 
 
+_DIRECTION_VECTORS: tuple[tuple[float, float, float], ...] = (
+    (1.0, 0.0, 0.0),
+    (-1.0, 0.0, 0.0),
+    (0.0, 1.0, 0.0),
+    (0.0, -1.0, 0.0),
+    (0.0, 0.0, 1.0),
+    (0.0, 0.0, -1.0),
+)
+
+
 def _direction_vector(code: int) -> tuple[float, float, float]:
-    return {
-        0: (1.0, 0.0, 0.0),
-        1: (-1.0, 0.0, 0.0),
-        2: (0.0, 1.0, 0.0),
-        3: (0.0, -1.0, 0.0),
-        4: (0.0, 0.0, 1.0),
-        5: (0.0, 0.0, -1.0),
-    }[code]
+    return _DIRECTION_VECTORS[code]
 
 
 def _is_turn(
@@ -3111,7 +3137,15 @@ def _is_turn(
 ) -> bool:
     if previous is None or current is None:
         return False
-    dot = max(-1.0, min(1.0, sum(a * b for a, b in zip(previous, current))))
+    dot = (
+        previous[0] * current[0]
+        + previous[1] * current[1]
+        + previous[2] * current[2]
+    )
+    if dot > 1.0:
+        dot = 1.0
+    elif dot < -1.0:
+        dot = -1.0
     return abs(dot - 1.0) > 1e-9
 
 

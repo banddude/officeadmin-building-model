@@ -8171,3 +8171,146 @@ def test_legend_row_candidates_classify_inline_hyphen_split_label():
     assert rows[0].classification is not None
     assert rows[0].classification[:2] == ("device", "disconnect")
     assert rows[0].label_source_element_ids == ("p1:t1", "p1:t2", "p1:t3")
+
+
+def test_long_multiword_legend_label_matches_field_glyph() -> None:
+    """Legend rows with standard mounting/voltage clauses (>6 words, >48 chars)
+    should still be recognized as legend prototypes instead of dropped."""
+    from oabm.importers.pdf_electrical import (
+        ElectricalPdfImporter,
+        PdfElectricalDocument,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+
+    def _box(prefix: str, cx: float, cy: float, half: float = 5.0) -> list[PdfVectorPathObservation]:
+        return [
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:a",
+                page=1,
+                points_pt=((cx - half, cy - half), (cx + half, cy - half)),
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:b",
+                page=1,
+                points_pt=((cx + half, cy - half), (cx + half, cy + half)),
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:c",
+                page=1,
+                points_pt=((cx + half, cy + half), (cx - half, cy + half)),
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:d",
+                page=1,
+                points_pt=((cx - half, cy + half), (cx - half, cy - half)),
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:e",
+                page=1,
+                points_pt=((cx - half, cy), (cx + half, cy)),
+            ),
+        ]
+
+    def _tri(prefix: str, cx: float, cy: float, half: float = 5.0) -> list[PdfVectorPathObservation]:
+        return [
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:a",
+                page=1,
+                points_pt=((cx - half, cy - half), (cx + half, cy - half)),
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:b",
+                page=1,
+                points_pt=((cx + half, cy - half), (cx, cy + half)),
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}:c",
+                page=1,
+                points_pt=((cx, cy + half), (cx - half, cy - half)),
+            ),
+        ]
+
+    doc = PdfElectricalDocument(
+        source_id="synthetic:long-legend-label",
+        page_count=1,
+        texts=(
+            PdfTextObservation(element_id="t0", page=1, text="ELECTRICAL LEGEND:", x_pt=50.0, y_pt=360.0, font_size_pt=12.0),
+            PdfTextObservation(
+                element_id="t1",
+                page=1,
+                text="20A 120V DUPLEX RECEPTACLE, WITH GFCI AT 18 IN AFF",
+                x_pt=80.0,
+                y_pt=320.0,
+                font_size_pt=8.0,
+            ),
+            PdfTextObservation(
+                element_id="t2",
+                page=1,
+                text="CEILING MOUNTED LED TROFFER LIGHT FIXTURE, 2X4",
+                x_pt=80.0,
+                y_pt=280.0,
+                font_size_pt=8.0,
+            ),
+        ),
+        vectors=(
+            *_box("leg1", 60.0, 320.0),
+            *_tri("leg2", 60.0, 280.0),
+            *_box("fld1", 400.0, 200.0),
+        ),
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    assert len(model.electrical_devices) == 1
+    assert model.electrical_devices[0].device_type == "receptacle_duplex"
+
+
+def test_multiple_disjoint_titled_legends_on_same_page_do_not_emit_false_devices() -> None:
+    """When a sheet contains two separate titled legend tables, both tables must
+    be retained as legend regions so the second table's symbols are not emitted
+    as placed field devices."""
+    from oabm.importers.pdf_electrical import (
+        ElectricalPdfImporter,
+        PdfElectricalDocument,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+
+    def _box(prefix: str, cx: float, cy: float, half: float = 5.0) -> list[PdfVectorPathObservation]:
+        return [
+            PdfVectorPathObservation(element_id=f"{prefix}:a", page=1, points_pt=((cx - half, cy - half), (cx + half, cy - half))),
+            PdfVectorPathObservation(element_id=f"{prefix}:b", page=1, points_pt=((cx + half, cy - half), (cx + half, cy + half))),
+            PdfVectorPathObservation(element_id=f"{prefix}:c", page=1, points_pt=((cx + half, cy + half), (cx - half, cy + half))),
+            PdfVectorPathObservation(element_id=f"{prefix}:d", page=1, points_pt=((cx - half, cy + half), (cx - half, cy - half))),
+        ]
+
+    def _diamond(prefix: str, cx: float, cy: float, half: float = 5.0) -> list[PdfVectorPathObservation]:
+        return [
+            PdfVectorPathObservation(element_id=f"{prefix}:a", page=1, points_pt=((cx, cy - half), (cx + half, cy))),
+            PdfVectorPathObservation(element_id=f"{prefix}:b", page=1, points_pt=((cx + half, cy), (cx, cy + half))),
+            PdfVectorPathObservation(element_id=f"{prefix}:c", page=1, points_pt=((cx, cy + half), (cx - half, cy))),
+            PdfVectorPathObservation(element_id=f"{prefix}:d", page=1, points_pt=((cx - half, cy), (cx, cy - half))),
+        ]
+
+    doc = PdfElectricalDocument(
+        source_id="synthetic:two-legends-same-page",
+        page_count=1,
+        texts=(
+            PdfTextObservation(element_id="h1", page=1, text="ELECTRICAL LEGEND:", x_pt=50.0, y_pt=380.0, font_size_pt=12.0),
+            PdfTextObservation(element_id="r1", page=1, text="DUPLEX RECEPTACLE", x_pt=80.0, y_pt=340.0, font_size_pt=8.0),
+            PdfTextObservation(element_id="r2", page=1, text="WALL SCONCE FIXTURE", x_pt=80.0, y_pt=300.0, font_size_pt=8.0),
+            PdfTextObservation(element_id="r3", page=1, text="JUNCTION BOX", x_pt=80.0, y_pt=260.0, font_size_pt=8.0),
+            PdfTextObservation(element_id="h2", page=1, text="SINGLE LINE LEGEND:", x_pt=450.0, y_pt=380.0, font_size_pt=12.0),
+            PdfTextObservation(element_id="s1", page=1, text="STEP DOWN TRANSFORMER", x_pt=480.0, y_pt=340.0, font_size_pt=8.0),
+            PdfTextObservation(element_id="s2", page=1, text="MAIN SWITCHBOARD", x_pt=480.0, y_pt=300.0, font_size_pt=8.0),
+        ),
+        vectors=(
+            *_box("l1", 60.0, 340.0),
+            *_diamond("l2", 60.0, 300.0),
+            *_box("l3", 60.0, 260.0, half=6.5),
+            *_box("s1", 460.0, 340.0),
+            *_diamond("s2", 460.0, 300.0),
+        ),
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    assert model.electrical_devices == ()
+    assert model.electrical_equipment == ()

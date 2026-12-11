@@ -22,8 +22,7 @@ _DIRECTION_DOT_TOLERANCE = 1e-6
 _INTERFACE_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
 
 
-def _portable(value):
-    return json.loads(json.dumps(asdict(value), sort_keys=True, allow_nan=False))
+from ._portable import portable_json as _portable
 
 
 def _provenance_key(record):

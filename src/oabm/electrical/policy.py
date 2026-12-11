@@ -36,8 +36,7 @@ def _reference_key(reference: RuleReference) -> tuple[str, str, str]:
     return reference.authority, reference.rule_id, reference.revision
 
 
-def _portable(value):
-    return json.loads(json.dumps(asdict(value), sort_keys=True, allow_nan=False))
+from ._portable import portable_json as _portable
 
 
 def _scope_exists(owner, path: str) -> bool:

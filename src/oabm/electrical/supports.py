@@ -13,8 +13,7 @@ _KIND='support-selection-producer'
 _METHOD='explicit-support-intent'
 _CATALOG_FIELDS=('product','category','component_type','size')
 
-def portable(value):
-    return json.loads(json.dumps(asdict(value),sort_keys=True,allow_nan=False))
+from ._portable import portable_json as portable
 
 def field_confidence(entity,paths):
     return min((entity.confidence,*(p.confidence for p in entity.provenance

@@ -16,8 +16,7 @@ _PRODUCER_KIND = "electrical-box-producer"
 _CATALOG_FIELDS = ("product", "box_type", "size", "listed_volume_m3")
 
 
-def _portable(value):
-    return json.loads(json.dumps(asdict(value), sort_keys=True, allow_nan=False))
+from ._portable import portable_json as _portable
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

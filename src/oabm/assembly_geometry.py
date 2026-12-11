@@ -537,17 +537,25 @@ def _validate_triangle_areas(
 ) -> None:
     """Refuse triangles that numerically collapse or overflow their area."""
 
-    for triangle in triangles:
-        a, b, c = (vertices[index] for index in triangle)
-        ab = tuple(b[index] - a[index] for index in range(3))
-        ac = tuple(c[index] - a[index] for index in range(3))
-        cross = (
-            ab[1] * ac[2] - ab[2] * ac[1],
-            ab[2] * ac[0] - ab[0] * ac[2],
-            ab[0] * ac[1] - ab[1] * ac[0],
+    hypot = math.hypot
+    isfinite = math.isfinite
+    for i0, i1, i2 in triangles:
+        ax, ay, az = vertices[i0]
+        bx, by, bz = vertices[i1]
+        cx, cy, cz = vertices[i2]
+        abx = bx - ax
+        aby = by - ay
+        abz = bz - az
+        acx = cx - ax
+        acy = cy - ay
+        acz = cz - az
+        twice_area = hypot(
+            aby * acz - abz * acy,
+            abz * acx - abx * acz,
+            abx * acy - aby * acx,
         )
-        twice_area = math.hypot(*cross)
-        _ensure_finite(twice_area, "triangle area")
+        if not isfinite(twice_area):
+            _ensure_finite(twice_area, "triangle area")
         if twice_area <= 0.0:
             raise GeometryInputError("mesh contains a degenerate triangle")
 

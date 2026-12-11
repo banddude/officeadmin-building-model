@@ -253,7 +253,7 @@ def build_symbol_review(runs: Sequence, *, documents: Mapping[str, bytes],
     This is the AI-first intake entrypoint. It does not call the legacy shape
     matcher or infer missing categories, schedule counts or spatial facts.
     """
-    from oabm.proposals.symbols import SymbolRun
+    from oabm.proposals.symbols import SymbolRun, _portable as _symbol_portable
 
     if not runs:
         raise ContractError("symbol stage requires at least one explicit run")
@@ -269,7 +269,7 @@ def build_symbol_review(runs: Sequence, *, documents: Mapping[str, bytes],
     for run in runs:
         if not isinstance(run, SymbolRun):
             raise ContractError("symbol stage requires typed SymbolRun inputs")
-        run = SymbolRun.from_dict(run.to_dict())
+        run = SymbolRun.from_dict(_symbol_portable(run))
         request_images, request_documents = _request_inputs(run.request, images, documents)
         proposals = run.proposals(documents=request_documents, images=request_images,
                                   journal_path=journal_paths[run.request.fingerprint])
@@ -296,7 +296,8 @@ def extract_symbol_review(requests: Sequence, policy, *, adapters, documents,
     stage. Dispatch exceptions propagate; failed run statuses and their receipts
     remain explicit in the review coverage and per-request journals.
     """
-    from oabm.proposals.symbols import (AttemptJournal, SymbolRequest, dispatch_symbols,
+    from oabm.proposals.symbols import (
+    _portable as _symbol_portable, AttemptJournal, SymbolRequest, dispatch_symbols,
                                        _validate_symbol_inputs)
 
     if not requests:
@@ -305,7 +306,7 @@ def extract_symbol_review(requests: Sequence, policy, *, adapters, documents,
     for request in requests:
         if not isinstance(request, SymbolRequest):
             raise ContractError("symbol stage requires typed SymbolRequest inputs")
-        checked.append(SymbolRequest.from_dict(request.to_dict()))
+        checked.append(SymbolRequest.from_dict(_symbol_portable(request)))
     if len({r.fingerprint for r in checked}) != len(checked):
         raise ContractError("duplicate symbol requests")
     if not all(isinstance(value, Mapping) for value in (images, documents, journals)):
@@ -376,7 +377,7 @@ def _materialize_verified(model, review, decisions, registrations):
     for record in decisions:
         if not isinstance(record, SymbolDecision):
             raise ContractError("symbol decisions must be typed review records")
-        record = SymbolDecision.from_dict(record.to_dict())
+        record = SymbolDecision.from_dict(_portable(record))
         if record.proposal_id in decision_map:
             raise ContractError("multiple decisions for one symbol")
         row = by_id.get(record.proposal_id)
@@ -391,7 +392,7 @@ def _materialize_verified(model, review, decisions, registrations):
     for registration in registrations:
         if not isinstance(registration, SymbolRegistration):
             raise ContractError("symbol registrations must be typed")
-        registration = SymbolRegistration.from_dict(registration.to_dict())
+        registration = SymbolRegistration.from_dict(_portable(registration))
         if registration.fingerprint in registration_map:
             raise ContractError("duplicate symbol registration")
         registration_map[registration.fingerprint] = registration

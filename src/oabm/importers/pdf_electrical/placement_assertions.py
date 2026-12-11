@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from typing import Mapping, Sequence
 
 from oabm.model import BuildingModel, ContractError, Provenance
-from oabm.proposals.contracts import Portable, digest, fingerprint, text, _finite
+from oabm.proposals.contracts import _portable as _contract_portable, Portable, digest, fingerprint, text, _finite
 from .symbol_stage import (SymbolDecision, SymbolRegistration, SymbolReview,
                            build_symbol_review, _materialize_verified)
 
@@ -380,9 +380,9 @@ def materialize_asserted_symbols(model, review: SymbolReview, *, runs, documents
     if not isinstance(evidence_documents, Mapping) or len(evidence_documents) > 256:
         raise ContractError("bounded evidence document mapping required")
     # Round-trip mutable nested input before using its fingerprints.
-    assertion_review = PlacementAssertionReview.from_dict(assertion_review.to_dict())
-    decisions = tuple(SymbolDecision.from_dict(d.to_dict()) for d in decisions)
-    registrations = tuple(SymbolRegistration.from_dict(r.to_dict()) for r in registrations)
+    assertion_review = PlacementAssertionReview.from_dict(_contract_portable(assertion_review))
+    decisions = tuple(SymbolDecision.from_dict(_contract_portable(d)) for d in decisions)
+    registrations = tuple(SymbolRegistration.from_dict(_contract_portable(r)) for r in registrations)
     verified = build_symbol_review(runs, documents=documents, images=images, journal_paths=journal_paths)
     if review.to_dict() != verified.to_dict():
         raise ContractError("stale symbol review for placement assertions")

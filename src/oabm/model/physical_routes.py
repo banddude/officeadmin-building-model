@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any, Mapping
 
 from .common import (ContractError, PhysicalRoutingAdmissionError, Entity, Point3, Provenance, Vector3,
@@ -33,6 +34,19 @@ def _physical_json_float(token: str):
 
 
 
+@lru_cache(maxsize=32)
+def _decimal_bound(bound: str) -> Decimal:
+    return Decimal(bound)
+
+
+@lru_cache(maxsize=64)
+def _reserved_physical_fields(cls: type) -> frozenset[str]:
+    return frozenset(item.name for item in fields(cls)) | {"centerline", "arc_center", "sharp_vertex"}
+
+
+_SUPPLIED_DERIVATIONS = frozenset(("observed", "user"))
+
+
 def exact_ticks(value: Any, label: str, *, minimum: str = "-1000", maximum: str = "1000") -> int:
     """Read authored decimal metres, never rounded or snapped to the grid.
 
@@ -51,7 +65,7 @@ def exact_ticks(value: Any, label: str, *, minimum: str = "-1000", maximum: str 
         raise ContractError(f"{label} must be a finite decimal number") from exc
     if not decimal.is_finite():
         raise ContractError(f"{label} is outside [{minimum}, {maximum}] metres")
-    if not Decimal(minimum) <= decimal <= Decimal(maximum):
+    if not _decimal_bound(minimum) <= decimal <= _decimal_bound(maximum):
         raise PhysicalRoutingAdmissionError(f"{label} is outside [{minimum}, {maximum}] metres", category="unsupported_input", reason="numeric_profile_range")
     # Inspect the finite decimal coefficient/exponent BEFORE any power or
     # Fraction conversion. A short token with an enormous negative exponent
@@ -85,7 +99,11 @@ def exact_ticks(value: Any, label: str, *, minimum: str = "-1000", maximum: str 
 def point_ticks(point: Point3, label: str = "physical route point") -> tuple[int, int, int]:
     if not isinstance(point, Point3):
         raise ContractError(f"{label} must be a typed Point3")
-    return tuple(exact_ticks(getattr(point, axis), f"{label}.{axis}") for axis in ("x", "y", "z"))
+    return (
+        exact_ticks(point.x, f"{label}.x"),
+        exact_ticks(point.y, f"{label}.y"),
+        exact_ticks(point.z, f"{label}.z"),
+    )
 
 
 def _cross(a, b):
@@ -93,45 +111,55 @@ def _cross(a, b):
 
 
 def _delta(a, b):
-    return tuple(y - x for x, y in zip(a, b))
+    return (b[0] - a[0], b[1] - a[1], b[2] - a[2])
 
 
 def _cardinal(delta, label):
-    if sum(value != 0 for value in delta) != 1:
+    dx, dy, dz = delta
+    if (dx != 0) + (dy != 0) + (dz != 0) != 1:
         raise ContractError(f"{label} must be a nonzero cardinal vector")
-    return tuple((value > 0) - (value < 0) for value in delta)
+    return ((dx > 0) - (dx < 0), (dy > 0) - (dy < 0), (dz > 0) - (dz < 0))
 
 
 def _owned_provenance(owner: Any, *, supplied_fields: tuple[str, ...] = ()) -> None:
     if isinstance(owner, Entity):
         if owner.name is not None and not isinstance(owner.name, str):
             raise ContractError("physical owner name must be a string or null")
-        if not isinstance(owner.attributes, dict):
+        attrs = owner.attributes
+        if not isinstance(attrs, dict):
             raise ContractError("physical owner attributes must be a JSON object")
-    reserved = {item.name for item in fields(owner)} | {"centerline", "arc_center", "sharp_vertex"}
-    if reserved.intersection(getattr(owner, "attributes", {})):
+    else:
+        attrs = getattr(owner, "attributes", None)
+    if attrs and _reserved_physical_fields(type(owner)).intersection(attrs):
         raise ContractError("physical attributes cannot shadow canonical geometry or fields")
-    if not isinstance(owner.provenance, tuple) or not owner.provenance or any(
-        not isinstance(record, Provenance) for record in owner.provenance
-    ):
+    provenance = owner.provenance
+    if type(provenance) is not tuple or not provenance:
         raise ContractError("physical route records require typed nonempty provenance")
-    for record in owner.provenance:
-        if not all(isinstance(getattr(record, name), str) for name in ("source_kind", "source_id")):
+    for record in provenance:
+        if type(record) is not Provenance and not isinstance(record, Provenance):
+            raise ContractError("physical route records require typed nonempty provenance")
+        if type(record.source_kind) is not str and not isinstance(record.source_kind, str):
             raise ContractError("physical provenance source identifiers must be strings")
-        if any(getattr(record, name) is not None and not isinstance(getattr(record, name), str)
-               for name in ("source_element_id", "method")):
+        if type(record.source_id) is not str and not isinstance(record.source_id, str):
+            raise ContractError("physical provenance source identifiers must be strings")
+        source_element_id = record.source_element_id
+        if source_element_id is not None and type(source_element_id) is not str and not isinstance(source_element_id, str):
             raise ContractError("physical provenance optional text must be strings or null")
-        if not isinstance(record.attributes, dict):
+        method = record.method
+        if method is not None and type(method) is not str and not isinstance(method, str):
+            raise ContractError("physical provenance optional text must be strings or null")
+        if type(record.attributes) is not dict and not isinstance(record.attributes, dict):
             raise ContractError("physical provenance attributes must be a JSON object")
         record.__post_init__()
-    for name in supplied_fields:
-        if not any(
-            record.derivation in {"observed", "user"}
-            and record.scope_paths is not None
-            and name in record.scope_paths
-            for record in owner.provenance
-        ):
-            raise ContractError(f"{name} requires field-qualified supplied provenance")
+    if supplied_fields:
+        for name in supplied_fields:
+            if not any(
+                record.derivation in _SUPPLIED_DERIVATIONS
+                and record.scope_paths is not None
+                and name in record.scope_paths
+                for record in provenance
+            ):
+                raise ContractError(f"{name} requires field-qualified supplied provenance")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

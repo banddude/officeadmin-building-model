@@ -3059,6 +3059,9 @@ def _bbox_gap_pt(
     return math.hypot(dx, dy)
 
 
+_WHITE_PAINT_GRAY = 1.0
+
+
 def _paint_family(observation: PdfVectorPathObservation) -> str:
     operator = str(observation.metadata.get("paint_operator") or "")
     if operator in {"f", "F", "f*"}:
@@ -3066,6 +3069,34 @@ def _paint_family(observation: PdfVectorPathObservation) -> str:
     if operator in {"b", "b*", "B", "B*"}:
         return "fill-stroke"
     return "stroke"
+
+
+def _is_white_gray(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and float(value) == _WHITE_PAINT_GRAY
+    )
+
+
+def _is_white_paint_vector(observation: PdfVectorPathObservation) -> bool:
+    """True when a vector paints exclusively white (invisible on paper).
+
+    CAD/Revit exporters emit solid-white fill rectangles as opaque text
+    background masks (wipeouts) and triangulated white knockouts behind
+    symbols. A standalone cluster composed exclusively of white-paint
+    vectors carries zero visible ink and must never form a glyph prototype
+    or placed electrical device/equipment.
+    """
+    family = _paint_family(observation)
+    if family == "fill":
+        return _is_white_gray(observation.metadata.get("fill_gray"))
+    if family == "fill-stroke":
+        return (
+            _is_white_gray(observation.metadata.get("fill_gray"))
+            and _is_white_gray(observation.metadata.get("stroke_gray"))
+        )
+    return _is_white_gray(observation.metadata.get("stroke_gray"))
 
 
 def _canonical_point_sequence(
@@ -3608,14 +3639,8 @@ def _nested_rectangle_sample(cluster: _VectorCluster) -> bool:
     # CAD exporters can triangulate a white knockout behind the two borders.
     # Ignore only explicitly white paint, and only when contained by the
     # proven outer rectangle. Unknown or dark extra geometry remains a refusal.
-    def white_paint(vector: PdfVectorPathObservation) -> bool:
-        family = _paint_family(vector)
-        return (family in {"fill", "fill-stroke"}
-                and vector.metadata.get("fill_gray") == 1.0
-                and (family == "fill" or vector.metadata.get("stroke_gray") == 1.0))
-
-    masks = [vector for vector in cluster.vectors if white_paint(vector)]
-    borders = [vector for vector in cluster.vectors if not white_paint(vector)]
+    masks = [vector for vector in cluster.vectors if _is_white_paint_vector(vector)]
+    borders = [vector for vector in cluster.vectors if not _is_white_paint_vector(vector)]
     if len(borders) != 2 or any(_paint_family(vector) != "stroke" for vector in borders):
         return False
     rectangles = []
@@ -4620,6 +4645,8 @@ def _cluster_small_vector_glyphs(
     for group in grouped.values():
         if len(group) == 1:
             vector, bbox, _rec, gkey = group[0]
+            if _is_white_paint_vector(vector):
+                continue
             clusters.append(
                 _make_vector_cluster(
                     (vector,),
@@ -4639,6 +4666,8 @@ def _cluster_small_vector_glyphs(
             continue
         group.sort(key=lambda item: (item[1], item[3], item[0].element_id))
         vectors_in_group = tuple(item[0] for item in group)
+        if all(_is_white_paint_vector(vector) for vector in vectors_in_group):
+            continue
         records = sorted(item[2] for item in group)
         gkey = hashlib.sha256(repr(tuple(records)).encode("utf-8")).hexdigest()[:24]
         clusters.append(

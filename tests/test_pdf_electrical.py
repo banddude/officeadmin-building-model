@@ -3288,6 +3288,44 @@ def test_panel_prose_stamp_cannot_materialize_panelboard_from_source_pdf(
     assert model.electrical_equipment == ()
 
 
+def test_digit_leading_panel_schedule_and_spaced_homerun_tag_resolve_circuits(
+    tmp_path: Path,
+) -> None:
+    """Digit-leading panel schedules and spaced homerun tags (e.g. ``2H1- 1``) resolve cleanly."""
+    from oabm.importers.pdf_electrical.importer import _parse_explicit_circuit_tag
+
+    model = _circuit_probe_model(
+        tmp_path / "digit-leading-panel-and-spaced-homerun.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm ((E)PNL 2H1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (RECEPT1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"180 450 m 300 450 l S\n"
+        b"294 446 m 300 450 l 294 454 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 255 460 Tm (2H1- 1) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL 2H1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (1 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:issue72-digit-leading-panel-spaced-homerun",
+    )
+
+    assert [entity.name for entity in model.electrical_equipment] == ["2H1"]
+    assert [device.name for device in model.electrical_devices] == ["RECEPT1"]
+    assert [circuit.circuit_number for circuit in model.circuits] == ["1"]
+
+    # Multi-circuit spaced tag and pure-numeric negative control.
+    assert _parse_explicit_circuit_tag(
+        "1LV2- 1,3,5",
+        recognized_panels={"1LV2"},
+        schedule_circuits={"1LV2": {1, 3, 5}},
+        confirmed_schedules={"1LV2"},
+    ) == ("1LV2", (1, 3, 5), None)
+    assert _parse_explicit_circuit_tag(
+        "12-24",
+        recognized_panels={"1LV2"},
+        schedule_circuits={"1LV2": {1, 3, 5}},
+        confirmed_schedules={"1LV2"},
+    ) == (None, (), "no_panel_token")
+
+
 def test_device_tag_sharing_a_panel_name_prefix_creates_no_circuit(
     tmp_path: Path,
 ) -> None:

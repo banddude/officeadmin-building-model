@@ -1828,17 +1828,34 @@ _PANEL_BARE_TAGS = frozenset({
 _PANEL_NUMBERED_TAG_RE = re.compile(
     r"(?:[A-Z]{1,4}[-_.]?\d+[A-Z0-9_.-]*|\d+[A-Z][A-Z0-9_.-]*)"
 )
+_EQUIPMENT_PROSE_TAGS = _PANEL_PROSE_TAGS | frozenset({
+    "ALL", "AND", "ARE", "BE", "CAPACITY", "CLEARANCE", "CONNECT",
+    "CONNECTIONS", "ENCLOSURE", "EQUIPMENT", "EXISTING", "FEEDER", "FEEDING",
+    "FROM", "FURNISHED", "FUTURE", "GROUND", "GROUNDING", "INDICATED",
+    "INSTALLATION", "INSTALLED", "INTO", "IS", "LOCATION", "MAIN", "MAY",
+    "MOTOR", "MOUNTING", "MUST", "NEW", "NO", "NOT", "NOTED", "OR", "PAD",
+    "PER", "PRIMARY", "PROVIDED", "RATING", "REFER", "RELOCATED", "REMAIN",
+    "REQUIRED", "ROOM", "SECONDARY", "SEE", "SERVICE", "SERVING", "SHALL",
+    "SIZE", "SPACE", "SPECIFICATIONS", "SUPPLIED", "SYSTEM", "TYPE", "VAULT",
+    "VERIFY", "WAS", "WILL", "WORKING",
+})
+_EQUIPMENT_BARE_TAGS = frozenset({
+    "A", "B", "C", "D", "E", "F", "G", "H", "K", "L", "M", "N", "P", "R",
+    "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "ATS", "EDP", "GEN", "MCC", "MDP", "MSB", "SWB", "SWBD", "SWGR", "TR",
+    "TX", "UPS", "XFMR",
+})
 _EQUIPMENT_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag>[A-Z][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
             re.IGNORECASE,
         ),
         "switchboard",
     ),
     (
         re.compile(
-            r"\b(?:XFMR|TRANSFORMER)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag>[A-Z][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            r"\b(?:XFMR|TRANSFORMER)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
             re.IGNORECASE,
         ),
         "transformer",
@@ -2277,7 +2294,20 @@ def _text_entity_hits(text: str) -> list[tuple[str, str, str, float]]:
             hits.append(("equipment", "panelboard", tag, 0.97))
     for pattern, canonical_type in _EQUIPMENT_TEXT_RULES:
         for match in pattern.finditer(text):
-            hits.append(("equipment", canonical_type, _normalize_tag(match.group("tag")), 0.95))
+            tag = _normalize_tag(match.group("tag"))
+            quoted = bool(match.group("quote"))
+            if tag in _EQUIPMENT_PROSE_TAGS:
+                continue
+            # Reject bare electrical ratings like "200A" or "75" unless quoted.
+            if not quoted and re.fullmatch(r"\d+(?:[.,]\d+)?(?:A|AMP|AMPS|V|VA|KVA|KW|PH)?", tag):
+                continue
+            if not (
+                quoted
+                or tag in _EQUIPMENT_BARE_TAGS
+                or _PANEL_NUMBERED_TAG_RE.fullmatch(tag)
+            ):
+                continue
+            hits.append(("equipment", canonical_type, tag, 0.95))
     for pattern, canonical_type in _DEVICE_TEXT_RULES:
         for match in pattern.finditer(text):
             hits.append(("device", canonical_type, _normalize_tag(match.group("tag")), 0.95))

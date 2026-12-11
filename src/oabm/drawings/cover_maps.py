@@ -117,34 +117,47 @@ def _candidate(row):
     return dict(row)
 
 
+_STREET_NUMBER_RE = re.compile(r'\s*(\d+[A-Za-z]?)\b')
+_POSTCODE_RE = re.compile(r'\b\d{5}(?:-\d{4})?\b')
+_ADDRESS_ALIASES = {
+    'street': 'st', 'avenue': 'ave', 'road': 'rd', 'drive': 'dr',
+    'boulevard': 'blvd', 'lane': 'ln', 'court': 'ct', 'place': 'pl',
+    'terrace': 'ter', 'parkway': 'pkwy', 'highway': 'hwy',
+    'north': 'n', 'south': 's', 'east': 'e', 'west': 'w',
+    'northeast': 'ne', 'northwest': 'nw', 'southeast': 'se', 'southwest': 'sw',
+}
+_STATE_ABBREVS = {
+    'california': 'ca', 'new york': 'ny', 'new jersey': 'nj', 'new mexico': 'nm',
+    'north carolina': 'nc', 'south carolina': 'sc', 'north dakota': 'nd', 'south dakota': 'sd',
+    'washington': 'wa', 'oregon': 'or', 'arizona': 'az', 'nevada': 'nv', 'texas': 'tx',
+    'florida': 'fl', 'colorado': 'co', 'illinois': 'il', 'massachusetts': 'ma',
+}
+_STATE_NAME_RE = re.compile(r'\b(?:' + '|'.join(sorted(_STATE_ABBREVS, key=len, reverse=True)) + r')\b')
+_US_COUNTRY_SUFFIX_RE = re.compile(r',?\s+(?:united states(?: of america)?|usa|us)\s*$')
+_ALNUM_TOKEN_RE = re.compile(r'[a-z0-9]+')
+_SHA256_HEX_RE = re.compile(r'[0-9a-f]{64}')
+_MAX_AGE_RE = re.compile(r'(?:^|[, ])max-age=(\d+)')
+_NO_CACHE_RE = re.compile(r'(?:^|[, ])(?:no-store|no-cache)(?:[, ]|$)', re.I)
+
+
 def _numeric_address_check(address,label):
-    number=re.match(r'\s*(\d+[A-Za-z]?)\b',address)
-    candidate_number=re.match(r'\s*(\d+[A-Za-z]?)\b',label)
+    number=_STREET_NUMBER_RE.match(address)
+    candidate_number=_STREET_NUMBER_RE.match(label)
     if number and (not candidate_number or number.group(1).casefold()!=candidate_number.group(1).casefold()):
         raise MapAcquisitionError('Apple candidate does not preserve supplied street number')
-    postcodes=re.findall(r'\b\d{5}(?:-\d{4})?\b',address)
-    candidate_postcodes=re.findall(r'\b\d{5}(?:-\d{4})?\b',label)
+    postcodes=_POSTCODE_RE.findall(address)
+    candidate_postcodes=_POSTCODE_RE.findall(label)
     if postcodes and (not candidate_postcodes or postcodes[-1][:5]!=candidate_postcodes[-1][:5]):
         raise MapAcquisitionError('Apple candidate does not preserve supplied postal code')
 
 
 def _normalized_address(address):
     # Conservative equivalence only: no fuzzy street/city substitutions.
-    aliases = {'street':'st', 'avenue':'ave', 'road':'rd', 'drive':'dr',
-               'boulevard':'blvd', 'lane':'ln', 'court':'ct', 'place':'pl',
-               'terrace':'ter', 'parkway':'pkwy', 'highway':'hwy',
-               'north':'n', 'south':'s', 'east':'e', 'west':'w',
-               'northeast':'ne', 'northwest':'nw', 'southeast':'se', 'southwest':'sw'}
     value=address.casefold()
     # State names are equivalent to their postal abbreviations where supplied.
-    states={'california':'ca','new york':'ny','new jersey':'nj','new mexico':'nm',
-            'north carolina':'nc','south carolina':'sc','north dakota':'nd','south dakota':'sd',
-            'washington':'wa','oregon':'or','arizona':'az','nevada':'nv','texas':'tx',
-            'florida':'fl','colorado':'co','illinois':'il','massachusetts':'ma'}
-    for name,code in states.items():
-        value=re.sub(r'\b'+name+r'\b',code,value)
-    value=re.sub(r',?\s+(?:united states(?: of america)?|usa|us)\s*$', '', value)
-    return tuple(aliases.get(token,token) for token in re.findall(r'[a-z0-9]+',value))
+    value=_STATE_NAME_RE.sub(lambda m: _STATE_ABBREVS[m.group(0)], value)
+    value=_US_COUNTRY_SUFFIX_RE.sub('', value)
+    return tuple(_ADDRESS_ALIASES.get(token,token) for token in _ALNUM_TOKEN_RE.findall(value))
 
 
 def candidate_fingerprint(query, candidate):
@@ -175,7 +188,7 @@ def validate_candidate_selection(candidate_index, candidate_confirmation):
     """Validate caller's static choice shape without network or cache access."""
     if candidate_index is not None and (type(candidate_index) is not int or candidate_index<0):
         raise MapAcquisitionError('candidate index must be a nonnegative integer')
-    if candidate_confirmation is not None and (candidate_index is None or not isinstance(candidate_confirmation,str) or not re.fullmatch(r'[0-9a-f]{64}',candidate_confirmation)):
+    if candidate_confirmation is not None and (candidate_index is None or not isinstance(candidate_confirmation,str) or not _SHA256_HEX_RE.fullmatch(candidate_confirmation)):
         raise MapAcquisitionError('candidate confirmation requires an index and SHA256 fingerprint')
 
 
@@ -204,7 +217,7 @@ def acquire_cover_map(address,*,cache_directory,client=None,candidate_index=None
             record=json.loads(receipt_path.read_text())
             if record['version']!=VERSION or record['query']!=query or record['provider']!='apple' or record['uncropped'] is not True:
                 raise MapAcquisitionError('cached map source receipt mismatch')
-            if not isinstance(record['sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', record['sha256']):
+            if not isinstance(record['sha256'], str) or not _SHA256_HEX_RE.fullmatch(record['sha256']):
                 raise MapAcquisitionError('cached map hash must be SHA256')
             if receipt_path.is_symlink():
                 raise MapAcquisitionError('cached receipt symlinks are refused')
@@ -257,9 +270,9 @@ def acquire_cover_map(address,*,cache_directory,client=None,candidate_index=None
     n=2**zoom;center_lng=((x+.5)/n)*360-180
     center_lat=math.degrees(math.atan(math.sinh(math.pi*(1-2*(y+.5)/n))))
     cache_control=transport['headers'].get('Cache-Control','')
-    match=re.search(r'(?:^|[, ])max-age=(\d+)',cache_control)
+    match=_MAX_AGE_RE.search(cache_control)
     ttl=min(int(match.group(1)) if match else 0,86400)
-    if re.search(r'(?:^|[, ])(?:no-store|no-cache)(?:[, ]|$)', cache_control, re.I):
+    if _NO_CACHE_RE.search(cache_control):
         ttl=0
     expires=now+timedelta(seconds=ttl)
     provenance={'version':VERSION,'provider':'apple','query':query,'resolved_address':selected['label'],

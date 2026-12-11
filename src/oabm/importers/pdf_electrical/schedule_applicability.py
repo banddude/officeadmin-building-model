@@ -11,6 +11,23 @@ _REFERENCE = re.compile(r"\b(?:SEE|REFER(?:\s+TO)?|PER)\b", re.I)
 _SCHEDULE = re.compile(r"\b(?:(?:LIGHT(?:ING)?|LUMINAIRE)\s+(?:FIXTURE\s+)?|FIXTURE\s+)SCHEDULE\b", re.I)
 _ORDINALS = {name: str(i) for i, name in enumerate(
     ("FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "NINTH", "TENTH"), 1)}
+_SCOPE_CUE_RE = re.compile(r"\b(?:PLAN|RCP|SCHEDULE)\b")
+_SCOPE_STANDALONE_RE = re.compile(r"(?:BUILDING|LEVEL|FLOOR)\s+[A-Z0-9-]+")
+_BUILDING_SCOPE_RE = re.compile(r"\bBUILDING\s+([A-Z0-9-]+)\b")
+_LEVEL_SCOPE_RE = re.compile(r"\b(?:LEVEL|FLOOR)\s+([A-Z]?\d+|GROUND|BASEMENT|ROOF|LOWER|UPPER|MEZZANINE)\b")
+_ORDINAL_FLOOR_RE = re.compile(
+    r"\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|GROUND|BASEMENT|UPPER|LOWER|\d+(?:ST|ND|RD|TH)?)\s+FLOOR\b"
+)
+_ORDINAL_SUFFIX_RE = re.compile(r"(?<=\d)(?:ST|ND|RD|TH)$")
+_SHEET_PREFIX_RE = re.compile(r"^SHEET(?:\s+(?:NUMBER|NO))?\s*[:#]?\s*")
+_NON_ELECTRICAL_SCHEDULE_RE = re.compile(
+    r"\b(?:ARCHITECTURAL|STRUCTURAL|PLUMBING|SANITARY)\s+(?:FIXTURE\s+)?SCHEDULE\b", re.I
+)
+_NOTE_PREFIX_RE = re.compile(r"(?:NOTE\s*)?\d*[.)]?", re.I)
+_QUALIFIER_RE = re.compile(
+    r"\b(?:INTERIOR|EXTERIOR|BUILDING|FLOOR|LEVEL|ROOM|AREA|ZONE|PHASE|WING|EXCEPT|ONLY|FOR|IF)\b", re.I
+)
+_IGNORED_BUILDING_VALUES = frozenset({"PLAN", "LIGHTING", "ELECTRICAL", "FIXTURE", "SCHEDULE"})
 
 
 def _scopes(texts: Sequence[Any]) -> dict[int, dict[str, Any]]:
@@ -19,17 +36,16 @@ def _scopes(texts: Sequence[Any]) -> dict[int, dict[str, Any]]:
         text = " ".join(item.text.upper().split())
         if _REFERENCE.search(text):
             continue
-        if not (re.search(r"\b(?:PLAN|RCP|SCHEDULE)\b", text)
-                or re.fullmatch(r"(?:BUILDING|LEVEL|FLOOR)\s+[A-Z0-9-]+", text)):
+        if not (_SCOPE_CUE_RE.search(text)
+                or _SCOPE_STANDALONE_RE.fullmatch(text)):
             continue
-        pairs = [("building", m.group(1)) for m in re.finditer(r"\bBUILDING\s+([A-Z0-9-]+)\b", text)]
-        pairs += [("floor", m.group(1)) for m in re.finditer(r"\b(?:LEVEL|FLOOR)\s+([A-Z]?\d+|GROUND|BASEMENT|ROOF|LOWER|UPPER|MEZZANINE)\b", text)]
-        pairs += [("floor", m.group(1)) for m in re.finditer(
-            r"\b(FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|GROUND|BASEMENT|UPPER|LOWER|\d+(?:ST|ND|RD|TH)?)\s+FLOOR\b", text)]
+        pairs = [("building", m.group(1)) for m in _BUILDING_SCOPE_RE.finditer(text)]
+        pairs += [("floor", m.group(1)) for m in _LEVEL_SCOPE_RE.finditer(text)]
+        pairs += [("floor", m.group(1)) for m in _ORDINAL_FLOOR_RE.finditer(text)]
         for kind, value in pairs:
-            if kind == "building" and value in {"PLAN", "LIGHTING", "ELECTRICAL", "FIXTURE", "SCHEDULE"}:
+            if kind == "building" and value in _IGNORED_BUILDING_VALUES:
                 continue
-            value = _ORDINALS.get(value, re.sub(r"(?<=\d)(?:ST|ND|RD|TH)$", "", value))
+            value = _ORDINALS.get(value, _ORDINAL_SUFFIX_RE.sub("", value))
             scope = result.setdefault(item.page, {"values": {}, "source_element_ids": []})
             scope["values"].setdefault(kind, set()).add(value)
             scope["source_element_ids"].append(item.element_id)
@@ -68,28 +84,24 @@ def resolve_schedule_associations(
     for item in texts:
         if item.page not in schedule_pages:
             continue
-        label = re.sub(r"^SHEET(?:\s+(?:NUMBER|NO))?\s*[:#]?\s*", "", item.text.upper().strip())
+        label = _SHEET_PREFIX_RE.sub("", item.text.upper().strip())
         if _SHEET.fullmatch(label):
             aliases[label].add(item.page)
     references: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for item in texts:
-        if not (_REFERENCE.search(item.text) and _SCHEDULE.search(item.text)):
-            continue
-        if re.search(r"\b(?:ARCHITECTURAL|STRUCTURAL|PLUMBING|SANITARY)\s+(?:FIXTURE\s+)?SCHEDULE\b", item.text, re.I):
-            continue
         cue = _REFERENCE.search(item.text)
-        assert cue is not None
+        if cue is None or not _SCHEDULE.search(item.text):
+            continue
+        if _NON_ELECTRICAL_SCHEDULE_RE.search(item.text):
+            continue
         prefix = item.text[:cue.start()].strip(" :,-")
         # The page does not prove which individual fixture a location-, phase-,
         # or condition-qualified note covers. Preserve that uncertainty rather
         # than granting a qualified reference page-wide authority.
         qualifiers = []
-        if prefix and not re.fullmatch(r"(?:NOTE\s*)?\d*[.)]?", prefix, re.I):
+        if prefix and not _NOTE_PREFIX_RE.fullmatch(prefix):
             qualifiers.append(prefix)
-        qualifiers.extend(match.group(0) for match in re.finditer(
-            r"\b(?:INTERIOR|EXTERIOR|BUILDING|FLOOR|LEVEL|ROOM|AREA|ZONE|PHASE|WING|EXCEPT|ONLY|FOR|IF)\b",
-            item.text[cue.end():], re.I,
-        ))
+        qualifiers.extend(match.group(0) for match in _QUALIFIER_RE.finditer(item.text[cue.end():]))
         identifiers = _SHEET.findall(item.text.upper())
         targets = set()
         if identifiers:

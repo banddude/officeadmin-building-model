@@ -3143,22 +3143,19 @@ def _transform_normalized_point(
     return x, y
 
 
-def _resampled_point_cloud(
-    cluster: _VectorCluster,
-    *,
-    mirrored: bool = False,
-    rotation: int = 0,
+@lru_cache(maxsize=4096)
+def _resampled_point_cloud_cached(
+    geometry: tuple[tuple[tuple[tuple[float, float], ...], bool], ...],
+    bbox: tuple[float, float, float, float],
+    mirrored: bool,
+    rotation: int,
 ) -> tuple[tuple[float, float], ...]:
-    """Normalize a glyph and sample strokes at a fixed geometric density."""
-
-    vectors = cluster.vectors
-    bbox = cluster.bbox_pt
     center_x = (bbox[0] + bbox[2]) / 2.0
     center_y = (bbox[1] + bbox[3]) / 2.0
     scale = max(bbox[2] - bbox[0], bbox[3] - bbox[1], 1e-9)
     cloud: list[tuple[float, float]] = []
 
-    for vector in vectors:
+    for points_pt, closed in geometry:
         transformed = [
             _transform_normalized_point(
                 point,
@@ -3168,10 +3165,10 @@ def _resampled_point_cloud(
                 mirrored=mirrored,
                 rotation=rotation,
             )
-            for point in vector.points_pt
+            for point in points_pt
         ]
         segments = list(zip(transformed, transformed[1:]))
-        if vector.closed and len(transformed) > 2:
+        if closed and len(transformed) > 2:
             segments.append((transformed[-1], transformed[0]))
         for first, second in segments:
             length = _distance_pt(first[0], first[1], second[0], second[1])
@@ -3192,6 +3189,26 @@ def _resampled_point_cloud(
     return tuple(sorted({(round(x, 5), round(y, 5)) for x, y in cloud}))
 
 
+def _resampled_point_cloud(
+    cluster: _VectorCluster,
+    *,
+    mirrored: bool = False,
+    rotation: int = 0,
+) -> tuple[tuple[float, float], ...]:
+    """Normalize a glyph and sample strokes at a fixed geometric density."""
+
+    geometry = tuple((vector.points_pt, vector.closed) for vector in cluster.vectors)
+    return _resampled_point_cloud_cached(geometry, cluster.bbox_pt, mirrored, rotation)
+
+
+@lru_cache(maxsize=8192)
+def _point_cloud_array_and_norm2(
+    cloud: tuple[tuple[float, float], ...],
+) -> tuple[np.ndarray, np.ndarray]:
+    array = np.asarray(cloud, dtype=np.float64)
+    return array, np.einsum("ij,ij->i", array, array)
+
+
 def _point_cloud_distance(
     first: Sequence[tuple[float, float]],
     second: Sequence[tuple[float, float]],
@@ -3199,24 +3216,27 @@ def _point_cloud_distance(
     if not first or not second:
         return 1.0
 
-    def directed(
-        source: Sequence[tuple[float, float]],
-        target: Sequence[tuple[float, float]],
-    ) -> tuple[float, float]:
-        nearest = [
-            min(
-                math.hypot(point[0] - other[0], point[1] - other[1])
-                for other in target
-            )
-            for point in source
-        ]
-        nearest.sort()
-        return sum(nearest) / len(nearest), nearest[-1]
+    if isinstance(first, tuple):
+        first_arr, first_norm2 = _point_cloud_array_and_norm2(first)
+    else:
+        first_arr = np.asarray(first, dtype=np.float64)
+        first_norm2 = np.einsum("ij,ij->i", first_arr, first_arr)
 
-    first_mean, first_hausdorff = directed(first, second)
-    second_mean, second_hausdorff = directed(second, first)
-    chamfer = (first_mean + second_mean) / 2.0
-    hausdorff = max(first_hausdorff, second_hausdorff)
+    if isinstance(second, tuple):
+        second_arr, second_norm2 = _point_cloud_array_and_norm2(second)
+    else:
+        second_arr = np.asarray(second, dtype=np.float64)
+        second_norm2 = np.einsum("ij,ij->i", second_arr, second_arr)
+
+    sq_distances = (
+        first_norm2[:, None]
+        + second_norm2[None, :]
+        - 2.0 * (first_arr @ second_arr.T)
+    )
+    first_nearest = np.sqrt(np.maximum(sq_distances.min(axis=1), 0.0))
+    second_nearest = np.sqrt(np.maximum(sq_distances.min(axis=0), 0.0))
+    chamfer = 0.5 * (float(first_nearest.mean()) + float(second_nearest.mean()))
+    hausdorff = max(float(first_nearest.max()), float(second_nearest.max()))
     return 0.55 * chamfer + 0.45 * hausdorff
 
 
@@ -3301,6 +3321,19 @@ def _centroid_radius_normalized_cloud(
     )
 
 
+@lru_cache(maxsize=4096)
+def _principal_axis_aligned_cloud_cached(
+    cloud: tuple[tuple[float, float], ...],
+) -> tuple[tuple[float, float], ...] | None:
+    normalized = _centroid_radius_normalized_cloud(cloud)
+    if normalized is None:
+        return None
+    angle = _cloud_principal_angle(normalized)
+    if angle is None:
+        return None
+    return _rotate_point_cloud(normalized, -angle)
+
+
 def _principal_axis_aligned_cloud(
     cloud: Sequence[tuple[float, float]],
 ) -> tuple[tuple[float, float], ...] | None:
@@ -3317,13 +3350,7 @@ def _principal_axis_aligned_cloud(
     resampling noise instead of an orientation. The caller de-rotates such
     clouds with the coarse rotation sweep instead.
     """
-    normalized = _centroid_radius_normalized_cloud(cloud)
-    if normalized is None:
-        return None
-    angle = _cloud_principal_angle(normalized)
-    if angle is None:
-        return None
-    return _rotate_point_cloud(normalized, -angle)
+    return _principal_axis_aligned_cloud_cached(tuple(cloud))
 
 
 @lru_cache(maxsize=512)
@@ -3354,6 +3381,12 @@ def _sweep_rotation_trig() -> tuple[tuple[float, float], ...]:
     )
 
 
+@lru_cache(maxsize=1)
+def _sweep_rotation_trig_arrays() -> tuple[np.ndarray, np.ndarray]:
+    trig = np.asarray(_sweep_rotation_trig(), dtype=np.float64)
+    return trig[:, 0][:, None], trig[:, 1][:, None]
+
+
 def _sweep_all_distances(
     first: np.ndarray,
     second: np.ndarray,
@@ -3366,20 +3399,28 @@ def _sweep_all_distances(
     broadcast. Row k is the distance at the k-th sweep angle, so ties keep
     the smallest angle exactly as the sequential scan did.
     """
-    trig = np.asarray(_sweep_rotation_trig(), dtype=np.float64)
-    cos_theta = trig[:, 0][:, None]
-    sin_theta = trig[:, 1][:, None]
+    cos_theta, sin_theta = _sweep_rotation_trig_arrays()
     x, y = first[:, 0][None, :], first[:, 1][None, :]
-    rotated = np.stack(
-        (x * cos_theta - y * sin_theta, x * sin_theta + y * cos_theta),
-        axis=2,
-    )[:, :, None, :]
-    distances = np.hypot(
-        rotated[..., 0] - second[None, None, :, 0],
-        rotated[..., 1] - second[None, None, :, 1],
+    rx = x * cos_theta - y * sin_theta
+    ry = x * sin_theta + y * cos_theta
+    angle_count, first_count = rx.shape
+    second_count = second.shape[0]
+    rotated = np.empty((angle_count * first_count, 2), dtype=np.float64)
+    rotated[:, 0] = rx.ravel()
+    rotated[:, 1] = ry.ravel()
+    first_norm2 = (
+        first[:, 0] * first[:, 0] + first[:, 1] * first[:, 1]
+    )[None, :, None]
+    second_norm2 = (
+        second[:, 0] * second[:, 0] + second[:, 1] * second[:, 1]
+    )[None, None, :]
+    sq_distances = (
+        first_norm2
+        + second_norm2
+        - 2.0 * (rotated @ second.T).reshape(angle_count, first_count, second_count)
     )
-    first_to_second = distances.min(axis=2)
-    second_to_first = distances.min(axis=1)
+    first_to_second = np.sqrt(np.maximum(sq_distances.min(axis=2), 0.0))
+    second_to_first = np.sqrt(np.maximum(sq_distances.min(axis=1), 0.0))
     chamfer = (
         first_to_second.mean(axis=1) + second_to_first.mean(axis=1)
     ) / 2.0

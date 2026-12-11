@@ -2486,7 +2486,7 @@ def _search(
     # never cache across models or suppress freshness checks. Both caches
     # are bounded and preserve the original directed-edge diagnostics.
     point_at = lru_cache(maxsize=65536)(point_at)
-    edge_cache: dict[tuple[tuple[int, int, int], tuple[int, int, int]], tuple[bool, tuple[str, ...], float]] = {}
+    check_edge = lru_cache(maxsize=65536)(check_edge)
     has_allowed_domain = geometry.allowed_domain is not None
     has_required = bool(geometry.required)
     max_bends = options.max_bends
@@ -2500,7 +2500,6 @@ def _search(
     heappop = heapq.heappop
     heappush = heapq.heappush
     best_get = best.get
-    edge_cache_get = edge_cache.get
 
     while heap:
         cost, _, _, _, _, _, _, state = heappop(heap)
@@ -2558,13 +2557,7 @@ def _search(
             neighbors.append(((ix + 1, iy, iz), 0))
 
         for next_node, direction_code in neighbors:
-            edge_key = (node, next_node)
-            cached = edge_cache_get(edge_key)
-            if cached is None:
-                cached = check_edge(node, next_node)
-                if len(edge_cache) < 65536:
-                    edge_cache[edge_key] = cached
-            clear, blocked_ids, edge_cost = cached
+            clear, blocked_ids, edge_cost = check_edge(node, next_node)
             if not clear:
                 if blocked_ids:
                     considered_blockers.update(blocked_ids)

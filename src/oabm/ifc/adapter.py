@@ -1899,6 +1899,20 @@ def _ifc_nominal_value(ifc: ifcopenshell.file, value: Any) -> Any:
     return ifc.createIfcLabel(str(value))
 
 
+def _find_existing_pset(product: Any, name: str) -> Any | None:
+    if product.is_a("IfcTypeObject"):
+        for existing in product.HasPropertySets or ():
+            if existing.is_a("IfcPropertySet") and existing.Name == name:
+                return existing
+        return None
+    for rel in getattr(product, "IsDefinedBy", None) or ():
+        if rel.is_a("IfcRelDefinesByProperties"):
+            definition = rel.RelatingPropertyDefinition
+            if definition is not None and definition.is_a("IfcPropertySet") and definition.Name == name:
+                return definition
+    return None
+
+
 def _create_custom_pset(
     ifc: ifcopenshell.file,
     product: Any,
@@ -1907,6 +1921,39 @@ def _create_custom_pset(
     *,
     global_id: str | None = None,
 ) -> Any:
+    pset = _find_existing_pset(product, name)
+    if pset is not None:
+        if global_id is not None:
+            pset.GlobalId = global_id
+        current = list(pset.HasProperties or ())
+        by_name = {prop.Name: prop for prop in current}
+        updated = False
+        for prop_name, prop_value in properties.items():
+            key = str(prop_name)
+            existing_prop = by_name.get(key)
+            if prop_value is None:
+                if existing_prop is not None:
+                    current.remove(existing_prop)
+                    ifc.remove(existing_prop)
+                    del by_name[key]
+                    updated = True
+                continue
+            nominal = _ifc_nominal_value(ifc, prop_value)
+            if existing_prop is not None:
+                existing_prop.NominalValue = nominal
+            else:
+                new_prop = ifc.create_entity(
+                    "IfcPropertySingleValue",
+                    Name=key,
+                    NominalValue=nominal,
+                )
+                current.append(new_prop)
+                by_name[key] = new_prop
+                updated = True
+        if updated:
+            pset.HasProperties = current
+        return pset
+
     pset = ifc.create_entity(
         "IfcPropertySet",
         GlobalId=global_id if global_id is not None else ifcopenshell.guid.new(),

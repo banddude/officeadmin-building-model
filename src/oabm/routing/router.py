@@ -2,6 +2,32 @@ from __future__ import annotations
 
 from oabm.model import reject_physical_routes
 import dataclasses
+
+_ROUTER_DC_FIELDS: dict[type, tuple[str, ...]] = {}
+_ROUTER_SCALAR_TYPES = (str, int, float, bool, type(None))
+
+
+def _fast_json_asdict(value):
+    t = type(value)
+    if t in _ROUTER_SCALAR_TYPES:
+        return value
+    names = _ROUTER_DC_FIELDS.get(t)
+    if names is not None:
+        return {name: _fast_json_asdict(getattr(value, name)) for name in names}
+    if t is tuple or t is list:
+        return [_fast_json_asdict(item) for item in value]
+    if t is dict:
+        return {_fast_json_asdict(k): _fast_json_asdict(v) for k, v in value.items()}
+    dc_fields = getattr(t, "__dataclass_fields__", None)
+    if dc_fields is not None and not isinstance(value, type):
+        names = tuple(dc_fields)
+        _ROUTER_DC_FIELDS[t] = names
+        return {name: _fast_json_asdict(getattr(value, name)) for name in names}
+    if isinstance(value, (list, tuple)):
+        return [_fast_json_asdict(item) for item in value]
+    if isinstance(value, dict):
+        return {_fast_json_asdict(k): _fast_json_asdict(v) for k, v in value.items()}
+    return value
 import hashlib
 import heapq
 import json
@@ -1244,9 +1270,9 @@ def derive_suspended_ceiling_route_domain(
         "nominal_diameter_m": diameter_m,
         "clearance_m": float(options.clearance_m),
         "volume": {
-            "position": dataclasses.asdict(volume.pose.position),
-            "rotation": dataclasses.asdict(volume.pose.rotation),
-            "size": dataclasses.asdict(volume.size),
+            "position": _fast_json_asdict(volume.pose.position),
+            "rotation": _fast_json_asdict(volume.pose.rotation),
+            "size": _fast_json_asdict(volume.size),
         },
     }
     canonical_identity = json.dumps(
@@ -1592,15 +1618,15 @@ def derive_wall_cavity_route_domain(
         "input_digest": assignment.input_digest,
         "output_digest": assignment.output_digest,
         "wall_id": wall.id,
-        "wall_frame": dataclasses.asdict(assignment.wall_frame),
+        "wall_frame": _fast_json_asdict(assignment.wall_frame),
         "component_ids": sorted(row.id for row in components),
         "nominal_diameter_m": diameter_m,
         "clearance_m": float(options.clearance_m),
         "volumes": [
             {
-                "position": dataclasses.asdict(volume.pose.position),
-                "rotation": dataclasses.asdict(volume.pose.rotation),
-                "size": dataclasses.asdict(volume.size),
+                "position": _fast_json_asdict(volume.pose.position),
+                "rotation": _fast_json_asdict(volume.pose.rotation),
+                "size": _fast_json_asdict(volume.size),
             }
             for volume in volumes
         ],
@@ -2005,21 +2031,14 @@ def _bounded_routing_context_receipt(
     """
 
     def rows(items) -> list[dict[str, object]]:
-        return [dataclasses.asdict(item) for item in sorted(items, key=lambda item: item.id)]
+        return [_fast_json_asdict(item) for item in sorted(items, key=lambda item: item.id)]
 
-    def json_compatible(value):
-        if isinstance(value, dict):
-            return {key: json_compatible(item) for key, item in value.items()}
-        if isinstance(value, (tuple, list)):
-            return [json_compatible(item) for item in value]
-        return value
-
-    options_data = json_compatible(dataclasses.asdict(options))
-    bundle_data = json_compatible(dataclasses.asdict(bundle_hints)) if bundle_hints is not None else None
+    options_data = _fast_json_asdict(options)
+    bundle_data = _fast_json_asdict(bundle_hints) if bundle_hints is not None else None
     assembly_context = assembly_routing_context_receipt(model)
 
     routing_geometry = {
-        "coordinate_system": dataclasses.asdict(model.coordinate_system),
+        "coordinate_system": _fast_json_asdict(model.coordinate_system),
         "levels": rows(model.levels),
         "walls": rows(model.walls),
         "ceilings": rows(model.ceilings),
@@ -2032,8 +2051,8 @@ def _bounded_routing_context_receipt(
     payload = {
         "version": "bounded-routing-context-v1",
         "model_id": model.model_id,
-        "start_port": dataclasses.asdict(start_port),
-        "end_port": dataclasses.asdict(end_port),
+        "start_port": _fast_json_asdict(start_port),
+        "end_port": _fast_json_asdict(end_port),
         "route_type": route_type,
         "nominal_diameter_m": nominal_diameter_m,
         "routing_options": options_data,

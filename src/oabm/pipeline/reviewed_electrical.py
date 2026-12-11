@@ -151,13 +151,14 @@ def deliver_reviewed_electrical(
             raise ContractError("IFC delivery requires an explicit canonical model name")
         if not isinstance(source_references,Mapping):
             raise ContractError("explicit source-reference registry required")
+        ref_values=set(refs.values())
         source_registry={}
         for key,value in source_references.items():
             if not isinstance(key,tuple) or len(key)!=2:
                 raise ContractError("source registry keys require kind and source ID")
             for token in key:text(token,"source registry identity")
             text(value,"source reference",maximum=2048)
-            if value in refs.values():
+            if value in ref_values:
                 raise ContractError("source reference collides with delivery artifact")
             source_registry[key]=value
         base_ids={e.id for collection in _entity_collections(model) for e in collection}

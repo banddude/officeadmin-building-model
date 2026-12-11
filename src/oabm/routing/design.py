@@ -379,6 +379,7 @@ def design_proposed_circuits(
         user_input_id is not None
         and prior_designs[item.id].get("user_input_id") == user_input_id
     ))
+    rules_dict = rules.to_dict()
     if reused_decisions:
         prior_groups = tuple(
             _design_device_ids(prior_designs[item.id], item.id)
@@ -392,7 +393,7 @@ def design_proposed_circuits(
         decision_matches = (
             len(reused_decisions) == len(prior)
             and prior_groups == groups
-            and all(prior_designs[item.id].get("rules") == rules.to_dict()
+            and all(prior_designs[item.id].get("rules") == rules_dict
                     for item in reused_decisions)
             and all(saved_domain == requested_domain for saved_domain in saved_domains)
         )
@@ -470,11 +471,14 @@ def design_proposed_circuits(
         method="geometric-device-sweep-v1" if user_groups is None else "user-circuit-groups",
         confidence=0.45 if user_groups is None else 1.0,
         derivation=derivation,
-        attributes={"source_observed": False, "rules": rules.to_dict()},
+        attributes={"source_observed": False, "rules": dict(rules_dict)},
     ),)
     ports = list(base.ports)
-    port_by_owner = ({owner:next(p for p in ports if p.id == identity) for owner,identity in load_port_ids.items()}
-                     if explicit_ports else {port.owner_id: port for port in ports if port.role == "load"})
+    if explicit_ports:
+        port_by_id = {p.id: p for p in ports}
+        port_by_owner = {owner: port_by_id[identity] for owner, identity in load_port_ids.items()}
+    else:
+        port_by_owner = {port.owner_id: port for port in ports if port.role == "load"}
     for device_id in sorted(device_ids):
         if device_id not in port_by_owner:
             device = devices[device_id]
@@ -536,7 +540,7 @@ def design_proposed_circuits(
             previous_port_id = next_port_id
         design_attributes = {
             "status": "designed", "origin": origin, "equipment_id": equipment_id,
-            "rules": rules.to_dict(), "source_observed": False,
+            "rules": dict(rules_dict), "source_observed": False,
             "device_ids": list(group), "user_input_id": user_input_id,
         }
         domain_request = _allowed_route_domain_request(allowed_domain)

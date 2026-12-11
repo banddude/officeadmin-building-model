@@ -5,12 +5,14 @@ and poses; they are not an alternative model or a claim of manufactured fit.
 Wire sweeps use straight round segments, not curved manufactured bends.
 """
 from __future__ import annotations
+import math
 from typing import Any
 from oabm.model import (AssemblyComponent, Box3D, PanelGeometry, Profile2D,
                         ProfileExtrusion, ProfileOutline2D, WireSweep)
 from oabm.geometry_primitives import _plan_ear_triangles
 from oabm.assembly_geometry import (GeometryInputError, extrude_simple_section_m,
-                                    rotate_vector_xyzw, straight_round_wire_m)
+                                    normalize_quaternion_xyzw, rotate_vector_xyzw,
+                                    straight_round_wire_m)
 
 def assembly_component_mesh(
     component: AssemblyComponent,
@@ -26,10 +28,7 @@ def assembly_component_mesh(
     geometry = component.geometry
     if isinstance(geometry, Box3D):
         soup = _local_box_vertices(geometry.size.x, geometry.size.y, geometry.size.z)
-        world = [
-            _pose_world_point(vertex, geometry.pose.position, geometry.pose.rotation)
-            for vertex in soup
-        ]
+        world = _pose_world_points(soup, geometry.pose.position, geometry.pose.rotation)
         return _index_triangle_soup(world)
 
     if isinstance(geometry, ProfileExtrusion):
@@ -43,10 +42,9 @@ def assembly_component_mesh(
             derived = extrude_simple_section_m(profile_xy, geometry.length_m, geometry.pose)
         except GeometryInputError as error:
             raise ValueError(f"{component.id} cannot be meshed: {error}") from error
-        world = [
-            _pose_world_point(vertex, derived.pose.position_m, derived.pose.rotation_xyzw)
-            for vertex in derived.vertices_m
-        ]
+        world = _pose_world_points(
+            derived.vertices_m, derived.pose.position_m, derived.pose.rotation_xyzw
+        )
         return world, tuple(index for tri in derived.triangles for index in tri)
 
     if isinstance(geometry, PanelGeometry):
@@ -123,8 +121,9 @@ def assembly_component_mesh(
                 raise ValueError(f"{component.id} wire segment cannot be meshed: {error}") from error
             base = len(vertices)
             vertices.extend(
-                _pose_world_point(vertex, derived.pose.position_m, derived.pose.rotation_xyzw)
-                for vertex in derived.vertices_m
+                _pose_world_points(
+                    derived.vertices_m, derived.pose.position_m, derived.pose.rotation_xyzw
+                )
             )
             indices.extend(base + index for tri in derived.triangles for index in tri)
         if not indices:
@@ -134,6 +133,34 @@ def assembly_component_mesh(
     raise ValueError(f"unsupported assembly component geometry: {type(geometry).__name__}")
 
 
+def _pose_world_points(
+    vertices: Any, position: Any, rotation: Any
+) -> list[tuple[float, float, float]]:
+    qx, qy, qz, qw = normalize_quaternion_xyzw(rotation)
+    if type(position) is tuple:
+        ox, oy, oz = position
+    else:
+        ox, oy, oz = position.x, position.y, position.z
+    isfinite = math.isfinite
+    out: list[tuple[float, float, float]] = []
+    append = out.append
+    for x, y, z in vertices:
+        if not (type(x) is float and type(y) is float and type(z) is float and isfinite(x) and isfinite(y) and isfinite(z)):
+            rotated = rotate_vector_xyzw((x, y, z), (qx, qy, qz, qw))
+            append((ox + rotated[0], oy + rotated[1], oz + rotated[2]))
+            continue
+        tx = 2.0 * (qy * z - qz * y)
+        ty = 2.0 * (qz * x - qx * z)
+        tz = 2.0 * (qx * y - qy * x)
+        rx = x + qw * tx + qy * tz - qz * ty
+        ry = y + qw * ty + qz * tx - qx * tz
+        rz = z + qw * tz + qx * ty - qy * tx
+        if not (isfinite(rx) and isfinite(ry) and isfinite(rz)):
+            raise GeometryInputError("rotated vector component must remain finite")
+        append((ox + rx, oy + ry, oz + rz))
+    return out
+
+
 def _pose_world_point(vertex: tuple[float, float, float], position: Any,
                       rotation: Any) -> tuple[float, float, float]:
     rotated = rotate_vector_xyzw(vertex, rotation)
@@ -141,7 +168,7 @@ def _pose_world_point(vertex: tuple[float, float, float], position: Any,
         origin = position
     else:
         origin = (position.x, position.y, position.z)
-    return tuple(origin[index] + rotated[index] for index in range(3))
+    return (origin[0] + rotated[0], origin[1] + rotated[1], origin[2] + rotated[2])
 
 
 def _index_triangle_soup(

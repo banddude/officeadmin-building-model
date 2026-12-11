@@ -8602,3 +8602,31 @@ def test_panel_schedule_colon_headings_are_detected() -> None:
     assert set(schedules) == {"1H1", "MDP-1", "LP"}
     assert consumed == {"t1", "t2", "t3"}
     assert confirmed == set()
+
+
+def test_two_sided_odd_even_panel_schedule_confirms_circuits() -> None:
+    from oabm.importers.pdf_electrical.importer import _panel_schedule_circuits
+
+    texts = (
+        PdfTextObservation("h1", 1, "Branch Panel: P1", 210.0, 900.0, 12.0),
+        PdfTextObservation(
+            "hdr",
+            1,
+            "CKT Circuit Description Load Trip Poles A B C Poles Trip Load Circuit Description CKT",
+            175.0,
+            760.0,
+            8.0,
+        ),
+        PdfTextObservation("r1", 1, "1 Lighting 20 A 1 1200 VA 1 20 A Receptacles 2", 178.0, 745.0, 8.0),
+        PdfTextObservation("r2", 1, "3 HVAC 50 A 3 4500 VA 1 20 A Spare 4", 178.0, 730.0, 8.0),
+        PdfTextObservation("r3", 1, "5 6", 178.0, 715.0, 8.0),
+        PdfTextObservation("ftr", 1, "Total Load: 5700 VA", 400.0, 700.0, 8.0),
+    )
+    schedules, consumed, confirmed = _panel_schedule_circuits(
+        texts,
+        (),
+        recognized_panels={"P1"},
+    )
+    assert confirmed == {"P1"}
+    assert schedules["P1"] == {1, 2, 3, 4, 5, 6}
+    assert {"h1", "hdr", "r1", "r2", "r3"}.issubset(consumed)

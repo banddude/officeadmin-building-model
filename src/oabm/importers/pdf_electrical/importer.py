@@ -2016,6 +2016,16 @@ _PANEL_SCHEDULE_NUMBER_RE = re.compile(r"^\s*(?P<circuit>\d+)\s*$")
 _NOTES_HEADING_RE = re.compile(r"^\s*(?:(?:DETAIL|GENERAL)\s+)?NOTES?\b", re.IGNORECASE)
 _SCHEDULE_CIRCUIT_COLUMN_RE = re.compile(r"^\s*(?:CKT|CIRCUITS?)\s*$", re.IGNORECASE)
 _SCHEDULE_LOAD_COLUMN_RE = re.compile(r"^\s*(?:LOAD|DESCRIPTION|SERVES)\s*$", re.IGNORECASE)
+_TWO_SIDED_SCHEDULE_HEADER_RE = re.compile(
+    r"^\s*(?:CK\s*T|CIRCUITS?)\b.*\b(?:DESCRIPTION|LOAD|TRIP|POLES)\b.*\b(?:CK\s*T|CIRCUITS?)\s*$",
+    re.IGNORECASE,
+)
+_TWO_SIDED_SCHEDULE_ROW_RE = re.compile(
+    r"^\s*(?P<odd>\d+)\b(?:.*\b)?(?P<even>\d+)\s*$"
+)
+_TWO_SIDED_HEADER_MAX_DX_PT = 120.0
+_TWO_SIDED_HEADER_MAX_DY_PT = 260.0
+_TWO_SIDED_ROW_MAX_DX_PT = 25.0
 _POLES_RE = re.compile(r"\b(?P<poles>[1234])\s*P\b", re.IGNORECASE)
 _PHASE_RE = re.compile(r"\b(?P<phase>[123])\s*PH\b", re.IGNORECASE)
 _VOLTAGE_RE = re.compile(
@@ -2217,8 +2227,6 @@ def _panel_schedule_circuits(
 
     for heading, panel_tag in headings:
         page_rects = rectangles_by_page.get(heading.page, ())
-        if not page_rects:
-            continue
         page_texts = texts_by_page.get(heading.page, ())
         page_vlines = vertical_lines_by_page.get(heading.page, ())
         candidate_tables: list[
@@ -2304,6 +2312,18 @@ def _panel_schedule_circuits(
                 candidate_tables.append((top - bottom, tuple(parsed_rows)))
 
         if not candidate_tables:
+            two_sided = _two_sided_panel_schedule_rows(
+                heading,
+                page_texts,
+                same_page_headings=[h for h, _tag in headings if h.page == heading.page and h.element_id != heading.element_id],
+            )
+            if two_sided is not None:
+                header_obs, row_circuits = two_sided
+                confirmed.add(panel_tag)
+                consumed_ids.add(header_obs.element_id)
+                for row_obs, circuit in row_circuits:
+                    schedules[panel_tag].add(circuit)
+                    consumed_ids.add(row_obs.element_id)
             continue
         shortest = min(height for height, _rows in candidate_tables)
         owned = [rows for height, rows in candidate_tables if height == shortest]
@@ -2315,6 +2335,67 @@ def _panel_schedule_circuits(
             schedules[panel_tag].add(circuit)
             consumed_ids.add(row.element_id)
     return schedules, consumed_ids, confirmed
+
+
+def _two_sided_panel_schedule_rows(
+    heading: PdfTextObservation,
+    page_texts: Sequence[PdfTextObservation],
+    *,
+    same_page_headings: Sequence[PdfTextObservation],
+) -> tuple[PdfTextObservation, tuple[tuple[PdfTextObservation, int], ...]] | None:
+    """Parse a standard two-sided odd/even panel schedule below ``heading``."""
+
+    lower_y_bound = float("-inf")
+    for other in same_page_headings:
+        if (
+            abs(other.x_pt - heading.x_pt) <= _TWO_SIDED_HEADER_MAX_DX_PT
+            and other.y_pt < heading.y_pt
+            and other.y_pt > lower_y_bound
+        ):
+            lower_y_bound = other.y_pt
+
+    header_candidates = [
+        item
+        for item in page_texts
+        if lower_y_bound < item.y_pt < heading.y_pt
+        and heading.y_pt - item.y_pt <= _TWO_SIDED_HEADER_MAX_DY_PT
+        and abs(item.x_pt - heading.x_pt) <= _TWO_SIDED_HEADER_MAX_DX_PT
+        and _TWO_SIDED_SCHEDULE_HEADER_RE.fullmatch(item.text) is not None
+    ]
+    if not header_candidates:
+        return None
+    header = max(header_candidates, key=lambda item: item.y_pt)
+
+    below_rows = sorted(
+        (
+            item
+            for item in page_texts
+            if lower_y_bound < item.y_pt < header.y_pt
+            and abs(item.x_pt - header.x_pt) <= _TWO_SIDED_ROW_MAX_DX_PT
+        ),
+        key=lambda item: -item.y_pt,
+    )
+    expected_odd = 1
+    expected_even = 2
+    parsed: list[tuple[PdfTextObservation, int]] = []
+    pair_count = 0
+    for row in below_rows:
+        match = _TWO_SIDED_SCHEDULE_ROW_RE.fullmatch(row.text)
+        if match is None:
+            break
+        odd = int(match.group("odd"))
+        even = int(match.group("even"))
+        if odd != expected_odd or even != expected_even:
+            break
+        parsed.append((row, odd))
+        parsed.append((row, even))
+        pair_count += 1
+        expected_odd += 2
+        expected_even += 2
+
+    if pair_count < 2:
+        return None
+    return header, tuple(parsed)
 
 
 def _homerun_arrowhead_apex(

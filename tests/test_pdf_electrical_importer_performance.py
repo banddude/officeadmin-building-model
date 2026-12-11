@@ -159,3 +159,53 @@ def test_dense_page_import_is_fast_and_byte_identical_to_baseline() -> None:
     assert hashlib.sha256(model.to_json(indent=None).encode()).hexdigest() == (
         BASELINE_DENSE_SHA256
     )
+
+
+def test_point_cloud_distance_and_sweep_match_scalar_reference() -> None:
+    """Vectorized BLAS point-cloud and sweep distances match scalar reference."""
+
+    import math
+    import numpy as np
+    from oabm.importers.pdf_electrical.importer import (
+        _point_cloud_distance,
+        _sweep_all_distances,
+        _sweep_rotation_trig,
+    )
+
+    rng = np.random.default_rng(7)
+    first = tuple(
+        (round(float(x), 5), round(float(y), 5))
+        for x, y in rng.uniform(-1.0, 1.0, size=(80, 2))
+    )
+    second = tuple(
+        (round(float(x), 5), round(float(y), 5))
+        for x, y in rng.uniform(-1.0, 1.0, size=(95, 2))
+    )
+
+    def scalar_distance(
+        a: tuple[tuple[float, float], ...],
+        b: tuple[tuple[float, float], ...],
+    ) -> float:
+        a_min = [min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in b) for p in a]
+        b_min = [min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in a) for p in b]
+        chamfer = 0.5 * (sum(a_min) / len(a_min) + sum(b_min) / len(b_min))
+        hausdorff = max(max(a_min), max(b_min))
+        return 0.55 * chamfer + 0.45 * hausdorff
+
+    assert abs(_point_cloud_distance(first, second) - scalar_distance(first, second)) < 1e-12
+    assert _point_cloud_distance((), second) == 1.0
+    assert _point_cloud_distance(first, ()) == 1.0
+
+    first_arr = np.asarray(first, dtype=np.float64)
+    second_arr = np.asarray(second, dtype=np.float64)
+    sweep = _sweep_all_distances(first_arr, second_arr)
+    for idx, (cos_a, sin_a) in enumerate(_sweep_rotation_trig()):
+        rotated = tuple((x * cos_a - y * sin_a, x * sin_a + y * cos_a) for x, y in first)
+        expected = scalar_distance(rotated, second)
+        assert abs(float(sweep[idx]) - expected) < 1e-12
+
+    start = time.perf_counter()
+    for _ in range(100):
+        _point_cloud_distance(first, second)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 1.0, f"100 point-cloud distance calls took {elapsed:.2f} s"

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from oabm._fast_asdict import fast_asdict as asdict
 from datetime import date
 import hashlib
 import json

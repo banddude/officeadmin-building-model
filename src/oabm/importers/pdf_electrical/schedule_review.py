@@ -7,7 +7,8 @@ bottom-origin PDF points before canonical registration.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from oabm._fast_asdict import fast_asdict as asdict
+from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json

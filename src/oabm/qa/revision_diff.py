@@ -99,35 +99,7 @@ def _change_classes(field_name: str) -> tuple[str, ...]:
     return (_CLASS_ATTRIBUTE,)
 
 
-_DC_FIELD_NAMES_CACHE: dict[type, tuple[str, ...]] = {}
-_IMMUTABLE_SCALAR_TYPES = (str, int, float, bool, type(None))
-
-
-def _fast_asdict(value: Any) -> Any:
-    value_type = type(value)
-    if value_type in _IMMUTABLE_SCALAR_TYPES:
-        return value
-    field_names = _DC_FIELD_NAMES_CACHE.get(value_type)
-    if field_names is not None:
-        return {name: _fast_asdict(getattr(value, name)) for name in field_names}
-    if value_type is tuple:
-        return tuple(_fast_asdict(item) for item in value)
-    if value_type is list:
-        return [_fast_asdict(item) for item in value]
-    if value_type is dict:
-        return {_fast_asdict(k): _fast_asdict(v) for k, v in value.items()}
-    dc_fields = getattr(value_type, "__dataclass_fields__", None)
-    if dc_fields is not None and not isinstance(value, type):
-        field_names = tuple(dc_fields)
-        _DC_FIELD_NAMES_CACHE[value_type] = field_names
-        return {name: _fast_asdict(getattr(value, name)) for name in field_names}
-    if isinstance(value, tuple) and hasattr(value, "_fields"):
-        return value_type(*(_fast_asdict(item) for item in value))
-    if isinstance(value, (list, tuple)):
-        return value_type(_fast_asdict(item) for item in value)
-    if isinstance(value, dict):
-        return value_type((_fast_asdict(k), _fast_asdict(v)) for k, v in value.items())
-    return copy.deepcopy(value)
+from oabm._fast_asdict import fast_asdict as _fast_asdict
 
 
 def _entity_document(entity: Any) -> dict[str, Any]:

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from oabm.model import reject_physical_routes
 import argparse
-from dataclasses import asdict, replace
+from oabm._fast_asdict import fast_asdict as asdict
+from dataclasses import replace
 import hashlib
 from importlib import metadata
 import json

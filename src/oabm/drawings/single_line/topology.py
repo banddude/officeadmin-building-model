@@ -3,7 +3,8 @@
 No physical geometry, equipment, ports, circuits or electrical facts are created.
 """
 from __future__ import annotations
-from dataclasses import asdict, dataclass
+from oabm._fast_asdict import fast_asdict as asdict
+from dataclasses import dataclass
 import hashlib
 import json
 from oabm.model import BuildingModel, validate_model

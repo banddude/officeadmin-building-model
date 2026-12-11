@@ -216,10 +216,23 @@ def _duplicate_groups(rows):
     return tuple(sorted(tuple(sorted(v)) for v in groups.values() if len(v) > 1))
 
 
+def _fast_copy(value):
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is dict:
+        return {k: _fast_copy(v) for k, v in value.items()}
+    if t is list:
+        return [_fast_copy(v) for v in value]
+    if t is tuple:
+        return tuple(_fast_copy(v) for v in value)
+    return copy.deepcopy(value)
+
+
 def _review_from_rows(rows, coverage):
-    rows = tuple(sorted(copy.deepcopy(tuple(rows)), key=lambda r: r["proposal_id"]))
+    rows = tuple(sorted(_fast_copy(tuple(rows)), key=lambda r: r["proposal_id"]))
     return SymbolReview(version=VERSION, proposals=rows,
-                        coverage=tuple(sorted(copy.deepcopy(tuple(coverage)), key=digest)),
+                        coverage=tuple(sorted(_fast_copy(tuple(coverage)), key=digest)),
                         duplicate_candidates=_duplicate_groups(rows))
 
 
@@ -446,16 +459,16 @@ def _materialize_verified(model, review, decisions, registrations):
         new_ids.add(entity.id)
         if entity.id in existing and existing[entity.id] != entity:
             raise ContractError("symbol canonical ID already has different content; use explicit model editing")
-    history = copy.deepcopy(model.attributes.get("ai_symbol_stage_runs", []))
+    history = _fast_copy(model.attributes.get("ai_symbol_stage_runs", []))
     if not isinstance(history, list) or any(not isinstance(entry, dict) for entry in history):
         raise ContractError("existing symbol stage history has incompatible content")
     entry = {"manifest": review.to_dict(),
              "decisions": [d.to_dict() for _, d in sorted(decision_map.items())],
              "registrations": [r.to_dict() for _, r in sorted(registration_map.items())],
-             "dispositions": copy.deepcopy(dispositions)}
+             "dispositions": _fast_copy(dispositions)}
     if entry not in history:
         history.append(entry)
-    attributes = copy.deepcopy(model.attributes)
+    attributes = _fast_copy(model.attributes)
     attributes["ai_symbol_stage_runs"] = history
     result = replace(model,
         electrical_devices=model.electrical_devices + tuple(e for e in devices if e.id not in existing),
@@ -496,7 +509,7 @@ def _entity(model, row, decision, registration, equivalents=()):
     source_records = []
     for source_row in source_rows:
         for record in source_row["provenance"]:
-            fields = copy.deepcopy(record)
+            fields = _fast_copy(record)
             derivation = fields.pop("derivation")  # Preserve the supplied class; never guess one.
             fields["scope_paths"] = (tuple(fields["scope_paths"])
                                      if fields.get("scope_paths") is not None else None)
@@ -512,7 +525,7 @@ def _entity(model, row, decision, registration, equivalents=()):
         source_element_id=row["source_mark_id"], page=row["page"], method="explicit-symbol-review-v1",
         confidence=row["confidence"], derivation=decision.reviewer_derivation,
         attributes=review_attributes)
-    attributes = {"symbol_review": {"proposal": copy.deepcopy(row),
+    attributes = {"symbol_review": {"proposal": _fast_copy(row),
         "decision": decision.to_dict(), "registration_fingerprint": registration.fingerprint,
         "remaining_unknowns": list(placement.remaining_unknowns),
         "physical_geometry_status": "anchor_only_dimensions_unknown",
@@ -521,7 +534,7 @@ def _entity(model, row, decision, registration, equivalents=()):
     if scope is not None:
         attributes["pdf_electrical"] = scope.canonical_metadata()
         if equivalents:
-            attributes["symbol_review"]["scope_equivalent_proposals"] = copy.deepcopy(list(equivalents))
+            attributes["symbol_review"]["scope_equivalent_proposals"] = _fast_copy(list(equivalents))
         source_provenance += source_scope_provenance(source_rows)
     cls = ElectricalDevice if placement.entity_kind == "device" else ElectricalEquipment
     type_key = "device_type" if placement.entity_kind == "device" else "equipment_type"

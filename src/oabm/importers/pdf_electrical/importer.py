@@ -2029,7 +2029,7 @@ _TWO_SIDED_ROW_MAX_DX_PT = 25.0
 _POLES_RE = re.compile(r"\b(?P<poles>[1234])\s*P\b", re.IGNORECASE)
 _PHASE_RE = re.compile(r"\b(?P<phase>[123])\s*PH\b", re.IGNORECASE)
 _VOLTAGE_RE = re.compile(
-    r"\b(?P<v1>\d+(?:\.\d+)?)(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*V\b",
+    r"\b(?P<v1>\d+(?:\.\d+)?)Y?(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*V\b",
     re.IGNORECASE,
 )
 _MOUNT_IN_RE = re.compile(

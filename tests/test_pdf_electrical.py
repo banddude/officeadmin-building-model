@@ -3219,6 +3219,43 @@ def test_panel_prose_cannot_materialize_panelboards_from_source_pdf(tmp_path: Pa
     assert sorted(e.name for e in model.electrical_equipment) == ["DP", "LP"]
 
 
+def test_cad_status_prefixes_digit_leading_panels_and_quoted_equipment_labels(
+    tmp_path: Path,
+) -> None:
+    """CAD status prefixes, digit-leading panel tags, and quoted tags materialize cleanly."""
+    labels = (
+        "(E)MAIN SWITCHBOARD 'SWB-1'",
+        'XFMR "TX-1"',
+        "(E)PNL 2H1",
+        "(N)PANEL 1LV2",
+        "(E)PNL A",
+        "EXISTING PANEL B 120/208V 3PH",
+        # Negative controls: bare numbers and ratings must not materialize equipment.
+        "PANEL 2024",
+        "SWITCHBOARD 200A",
+        "TRANSFORMER 75 KVA",
+    )
+    body = b"".join(
+        f"BT /F1 8 Tf 1 0 0 1 70 {550 - 25 * index} Tm ({label}) Tj ET\n".encode()
+        for index, label in enumerate(labels)
+    )
+    model = _circuit_probe_model(
+        tmp_path / "cad-prefixed-and-quoted-equipment.pdf",
+        body,
+        "fixture:cad-prefixed-and-quoted-equipment",
+        schedule_cells=False,
+    )
+    extracted = sorted((e.equipment_type, e.name) for e in model.electrical_equipment)
+    assert extracted == [
+        ("panelboard", "1LV2"),
+        ("panelboard", "2H1"),
+        ("panelboard", "A"),
+        ("panelboard", "B"),
+        ("switchboard", "SWB-1"),
+        ("transformer", "TX-1"),
+    ]
+
+
 def test_panel_prose_stamp_cannot_materialize_panelboard_from_source_pdf(
     tmp_path: Path,
 ) -> None:

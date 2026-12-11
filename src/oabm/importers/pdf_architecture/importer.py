@@ -150,6 +150,18 @@ _TITLE_BLOCK_PATTERNS = (
         r"\b(?:CONFIDENTIAL|INTELLECTUAL\s+PROP(?:ERTY)?|COPYRIGHT|REPRODUCTION)\b",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"^(?:DESCRIPTION|NORTH|(?:TRUE|PLAN)\s+NORTH|PLAN|ARCHITECTURE|V\.?\s*I\.?\s*F\.?)$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:NEW|EXISTING|DEMO(?:LITION)?)\s+WALLS?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:LLC|LLP|PLLC|INC|CORP)\.?$",
+        re.IGNORECASE,
+    ),
 )
 _ROOM_NUMBER_RE = re.compile(
     r"^(?:\d+[A-Z]?|[A-Z]{1,4}[-.]?\d+[A-Z0-9.-]*)$",
@@ -2206,8 +2218,33 @@ def _resolve_level(
     )
 
 
+def _collapse_faux_bold_text(text: str) -> str:
+    """Collapse double-struck CAD faux-bold tokens (e.g. 'DDaattee' -> 'Date')."""
+    tokens = text.split()
+    if not tokens:
+        return text
+    collapsed: list[str] = []
+    changed = False
+    for token in tokens:
+        if (
+            len(token) >= 4
+            and len(token) % 2 == 0
+            and all(token[i] == token[i + 1] for i in range(0, len(token), 2))
+        ):
+            collapsed.append(token[::2])
+            changed = True
+        else:
+            collapsed.append(token)
+    return " ".join(collapsed) if changed else text
+
+
 def _is_title_block_string(text: str) -> bool:
-    return any(pattern.search(text) for pattern in _TITLE_BLOCK_PATTERNS)
+    if any(pattern.search(text) for pattern in _TITLE_BLOCK_PATTERNS):
+        return True
+    collapsed = _collapse_faux_bold_text(text)
+    if collapsed != text:
+        return any(pattern.search(collapsed) for pattern in _TITLE_BLOCK_PATTERNS)
+    return False
 
 
 def _observation_font_size(observation: PdfTextObservation) -> float:

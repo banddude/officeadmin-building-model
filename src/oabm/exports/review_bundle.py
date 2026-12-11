@@ -13,6 +13,7 @@ import re
 import struct
 from dataclasses import dataclass, fields, is_dataclass
 from types import MappingProxyType
+from functools import lru_cache
 from typing import Any, Mapping, get_args, get_origin, get_type_hints
 
 from oabm.assembly_compat import require_no_populated_building_assemblies
@@ -65,11 +66,16 @@ def _strict_json_loads(payload: str | bytes, label: str) -> Any:
         raise ValueError(f"{label} is not valid JSON") from exc
 
 
+@lru_cache(maxsize=32)
+def _cached_model_hints(cls: type) -> dict[str, Any]:
+    return get_type_hints(cls)
+
+
 def _entity_collections(model: BuildingModel) -> dict[str, tuple[Entity, ...]]:
     """Discover all canonical Entity collections using the model's typed fields."""
     if not isinstance(model, BuildingModel) or not is_dataclass(model):
         raise TypeError("model must be a BuildingModel")
-    hints = get_type_hints(type(model))
+    hints = _cached_model_hints(type(model))
     collections: dict[str, tuple[Entity, ...]] = {}
     for field_info in fields(model):
         if field_info.name in {"building_assemblies", "assembly_components"} and not (model.building_assemblies or model.assembly_components):

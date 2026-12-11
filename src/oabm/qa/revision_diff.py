@@ -40,6 +40,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass, fields as dataclass_fields
+from functools import lru_cache
 from typing import Any, Iterable, Mapping, get_args, get_origin, get_type_hints
 
 from oabm.model.assemblies import AssemblyRecord
@@ -242,10 +243,15 @@ def _require_comparable(base: BuildingModel, target: BuildingModel) -> None:
         )
 
 
+@lru_cache(maxsize=32)
+def _cached_model_hints(cls: type) -> dict[str, Any]:
+    return get_type_hints(cls)
+
+
 def _entity_collections(model: BuildingModel) -> dict[str, dict[str, Entity]]:
     """Every current entity collection, discovered from the model's type."""
 
-    hints = get_type_hints(type(model))
+    hints = _cached_model_hints(type(model))
     result: dict[str, dict[str, Entity]] = {}
     for field_info in dataclass_fields(model):
         hint = hints[field_info.name]

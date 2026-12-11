@@ -790,11 +790,11 @@ def _box_selection_schedule(model: BuildingModel) -> DrawingSchedule:
 def _route_fitting_schedule(model: BuildingModel) -> DrawingSchedule:
     selection_by_fitting = {row.fitting_id: row for row in model.fitting_selections}
     outcome_by_fitting = {row.fitting_id: row for row in model.fitting_selection_outcomes}
+    selection_ids = {row.id for row in model.fitting_selections}
     interface_count: dict[str, int] = {}
     for interface in model.fitting_interfaces:
-        selection = next((row for row in model.fitting_selections if row.id == interface.selection_id), None)
-        if selection is not None:
-            interface_count[selection.id] = interface_count.get(selection.id, 0) + 1
+        if interface.selection_id in selection_ids:
+            interface_count[interface.selection_id] = interface_count.get(interface.selection_id, 0) + 1
     columns = tuple(ScheduleColumn(key, title) for key, title in (
         ("fitting", "Existing fitting"), ("route", "Route"), ("type", "Fitting type"),
         ("status", "Product selection"), ("product", "Exact catalog product"),

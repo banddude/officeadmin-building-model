@@ -510,6 +510,14 @@ def to_ifc(
             )
             _mark_body(ifc, item, reason)
 
+    walls_by_id = {w.id: w for w in model.walls}
+    routes_by_id = {r.id: r for r in model.routes}
+    raceway_selection_by_route = {}
+    for s in model.raceway_selections:
+        raceway_selection_by_route.setdefault(s.route_id, s)
+    raceway_outcome_by_route = {}
+    for o in model.raceway_selection_outcomes:
+        raceway_outcome_by_route.setdefault(o.route_id, o)
     for ordinal, opening in enumerate(model.openings):
         item = add_product(
             opening,
@@ -522,7 +530,7 @@ def to_ifc(
         host = entity_ifc.get(opening.host_id)
         if host is not None:
             ifcopenshell.api.feature.add_feature(ifc, feature=item, element=host)
-        host_wall = next((w for w in model.walls if w.id == opening.host_id), None)
+        host_wall = walls_by_id.get(opening.host_id)
         if host_wall is not None:
             _mark_body(ifc, item, _assign_opening_body(ifc, item, body_context, opening, host_wall))
         else:
@@ -635,7 +643,7 @@ def to_ifc(
     fitting_ifc: dict[str, Any] = {}
     fitting_ports: dict[str, tuple[Any, Any]] = {}
     for ordinal, fitting in enumerate(model.route_fittings):
-        route = next((r for r in model.routes if r.id == fitting.route_id), None)
+        route = routes_by_id.get(fitting.route_id)
         route_type = route.route_type if route is not None else "emt"
         ifc_class = "IfcCableFitting" if route_type == "cable" else "IfcCableCarrierFitting"
         item = _create_root(
@@ -794,8 +802,8 @@ def to_ifc(
             pass
         _add_canonical_pset(ifc, route_system, "route", ordinal, model_document["routes"][ordinal])
         entity_ifc[route.id] = route_system
-        selection = next((s for s in model.raceway_selections if s.route_id == route.id), None)
-        outcome = next((o for o in model.raceway_selection_outcomes if o.route_id == route.id), None)
+        selection = raceway_selection_by_route.get(route.id)
+        outcome = raceway_outcome_by_route.get(route.id)
         if selection is not None:
             _add_raceway_product_pset(ifc, route_system, selection)
         if outcome is not None:
@@ -1010,7 +1018,7 @@ def to_ifc(
         )
         entity_ifc[conductor.id] = item
         if conductor.route_ids:
-            route = next((r for r in model.routes if r.id == conductor.route_ids[0]), None)
+            route = routes_by_id.get(conductor.route_ids[0])
             if route is not None:
                 if isinstance(route,PhysicalRoute):
                     from .physical_routes import assign_conductor_axis

@@ -318,7 +318,9 @@ class SymbolOutput(Portable):
 
     def to_dict(self):
         data = Portable.to_dict(self)
-        data["marks"] = [mark.to_dict() for mark in self.marks]
+        for mark, row in zip(self.marks, data["marks"]):
+            if mark.scope is None:
+                row.pop("scope", None)
         return data
 
     def validate_for(self, request):
@@ -472,7 +474,7 @@ class AttemptJournal:
     def append(self, receipt):
         if not isinstance(receipt,AttemptReceipt):
             raise ContractError("journal only accepts typed attempt receipts")
-        receipt = AttemptReceipt.from_dict(receipt.to_dict())
+        receipt = AttemptReceipt.from_dict(_portable(receipt))
         with self._lock:
             record = {"run_id":self.run_id,"sequence":len(self._receipts),
                       "previous_sha256":self._previous,"receipt":receipt.to_dict()}
@@ -823,7 +825,7 @@ class SymbolRun(_SymbolPortable):
             raise ContractError("symbol run receipts differ from the trusted local journal")
 
     def validate_against(self,request,policy,*,images,documents,journal_path):
-        current=SymbolRun.from_dict(self.to_dict())
+        current=SymbolRun.from_dict(_portable(self))
         if current.request != request or current.policy != policy:
             raise ContractError("saved symbol run is stale")
         current._verify_journal(journal_path)
@@ -831,7 +833,7 @@ class SymbolRun(_SymbolPortable):
         return current
 
     def proposals(self,*,images,documents,journal_path):
-        result=SymbolRun.from_dict(self.to_dict())
+        result=SymbolRun.from_dict(_portable(self))
         result._verify_journal(journal_path)
         _validate_symbol_inputs(result.request,images,documents)
         if result.status != "completed":
@@ -938,7 +940,7 @@ def _attempt(request,policy,role,reason,*,adapters,images,journal):
             prompt_version=request.prompt_version)
         if not isinstance(response,SymbolAdapterReply):
             raise ContractError("symbol adapter must return SymbolAdapterReply with transport metadata")
-        reply=SymbolAdapterReply.from_dict(response.to_dict())
+        reply=SymbolAdapterReply.from_dict(_portable(response))
         expected=policy.expected_model(role)
         if expected is not None and reply.resolved_model_id != expected:
             status="identity_mismatch";error="expected_resolved_model_identity_missing_or_mismatched"
@@ -977,13 +979,13 @@ def dispatch_symbols(request,policy,*,adapters,images,documents,journal,qualific
         raise ContractError("symbol dispatch requires typed request/routing policy")
     if not isinstance(journal,AttemptJournal):
         raise ContractError("symbol dispatch requires a durable AttemptJournal")
-    request=SymbolRequest.from_dict(request.to_dict())
-    policy=SymbolRoutingPolicy.from_dict(policy.to_dict())
+    request=SymbolRequest.from_dict(_portable(request))
+    policy=SymbolRoutingPolicy.from_dict(_portable(policy))
     images=dict(images)
     if policy.mode == "qualified_cheaper":
         if not isinstance(qualification,SymbolQualification):
             raise ContractError("cheaper symbol routing requires measured qualification")
-        qualification=SymbolQualification.from_dict(qualification.to_dict())
+        qualification=SymbolQualification.from_dict(_portable(qualification))
         qualification.validate_for(request,policy)
     elif qualification is not None:
         raise ContractError("qualification cannot silently change strong/diagnostic routing")

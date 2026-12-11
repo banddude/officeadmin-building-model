@@ -156,15 +156,17 @@ def generate_sheet_delivery(drawing, config, payloads, status, *, _dxf_replay_ve
             output[key + ":map"] = rendered.manifest_json.encode()
     # Keep complete owner-relative provenance from the original drawing document,
     # not the narrower generic renderer SourceProvenance representation.
+    config_payload = config.to_dict()
+    lowered_bytes = lowered.to_json(indent=None).encode()
     members = {"drawing-set.json": payloads["drawing_set"], "panel-facts.json": payloads["panel_facts"],
-        "sheet-config.json": _json(config.to_dict()), "review-status.json": _json(status),
-        "rendered-drawing-set.json": lowered.to_json(indent=None).encode()}
+        "sheet-config.json": _json(config_payload), "review-status.json": _json(status),
+        "rendered-drawing-set.json": lowered_bytes}
     members.update({filenames[k]: data for k, data in output.items()})
     receipt = {"version": VERSION, "status": "incomplete_review", "permit_ready": False,
         "canonical_model_sha256": status["canonical_model_sha256"],
-        "config_fingerprint": digest(config.to_dict()),
+        "config_fingerprint": digest(config_payload),
         "original_drawing_document_sha256": _sha(payloads["drawing_set"]),
-        "rendered_drawing_set_sha256": _sha(lowered.to_json(indent=None).encode()),
+        "rendered_drawing_set_sha256": _sha(lowered_bytes),
         "symbol_lowering": joins, "glyph_basis": "caller_supplied_paper_mm_top_left_y_down_no_rotation",
         "source_originals_included": False,
         "preview": "not_generated", "review": status,

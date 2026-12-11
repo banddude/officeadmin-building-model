@@ -302,6 +302,8 @@ def _canonical_entity_index(
             raise ValueError(f"canonical serialized collection {collection_name!r} is malformed")
         if collection_name not in model_document and collections[collection_name]:
             raise ValueError(f"canonical collection {collection_name!r} is absent from serialized model")
+        collection_items = collections[collection_name]
+        collection_by_id = {item.id: item for item in collection_items}
         serialized_rows: dict[str, dict[str, Any]] = {}
         for row in rows:
             if not isinstance(row, Mapping):
@@ -311,7 +313,7 @@ def _canonical_entity_index(
                 raise ValueError(f"canonical entity in {collection_name!r} has a missing id")
             if identity in by_id:
                 raise ValueError(f"duplicate canonical entity id {identity!r}")
-            entity = next((item for item in collections[collection_name] if item.id == identity), None)
+            entity = collection_by_id.get(identity)
             if entity is None:
                 raise ValueError(f"canonical entity {identity!r} is absent from its typed collection")
             by_id[identity] = (collection_name, entity)

@@ -186,9 +186,10 @@ def deliver_reviewed_electrical(
             report["input_bindings"]["review_drawings_fingerprint"]=_sha(_json(review_drawings.to_dict()).encode())
         stage="source_review"
         verified=build_symbol_review(runs,documents=documents,images=images,journal_paths=journal_paths)
-        if verified.to_dict()!=review.to_dict():
+        verified_payload=verified.to_dict()
+        if verified_payload!=review.to_dict():
             raise ContractError("stale saved symbol review")
-        report["saved_run_results"]=verified.to_dict()["coverage"]
+        report["saved_run_results"]=verified_payload["coverage"]
         report["unresolved"].extend({"code":"saved_symbol_run_failed",
             "run_fingerprint":r["run_fingerprint"],"status":r["status"]}
             for r in verified.coverage if r["status"]!="completed")
@@ -219,8 +220,9 @@ def deliver_reviewed_electrical(
             passed()
             stage="placement_intake"
         model_json=canonical.to_json(indent=None)
-        put("canonical_model",model_json.encode())
-        report["canonical_output_sha256"]=canonical_model_sha256(canonical)
+        model_bytes=model_json.encode()
+        put("canonical_model",model_bytes)
+        report["canonical_output_sha256"]=_sha(model_bytes)
         report["dispositions"]=[dict(d) for d in outcome.dispositions]
         report["counts"]={"source_proposals":len(verified.proposals),
             "dispositions":dict(sorted(Counter(d["status"] for d in outcome.dispositions).items())),

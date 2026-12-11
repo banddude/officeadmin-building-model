@@ -1893,13 +1893,19 @@ _GENERIC_DEVICE_TAGS: frozenset[str] = frozenset(
 )
 
 _CIRCUIT_RE = re.compile(r"\b(?:CKT|CIRCUIT)\s*#?\s*(?P<number>[A-Z0-9.-]+)\b", re.IGNORECASE)
-_HOMERUN_TAG_RE = re.compile(r"(?<![A-Z0-9_.-])(?P<panel>[A-Z][A-Z0-9_.]*?)-(?P<circuits>\d+(?:\s*,\s*\d+)*)\b", re.IGNORECASE)
+_HOMERUN_TAG_RE = re.compile(
+    r"(?<![A-Z0-9_.-])(?P<panel>(?:[A-Z][A-Z0-9_.]*?|\d+[A-Z][A-Z0-9_.]*?))\s*-\s*(?P<circuits>\d+(?:\s*,\s*\d+)*)\b",
+    re.IGNORECASE,
+)
 # A circuit list continues past the parsed group when a list separator
 # follows it: a comma, a slash or ampersand (``LP-1/3``, ``LP-1&3``, common for
 # multi-pole circuits), or a dash into another number (``LP-1-3``). Only commas
 # are parsed today, so any of these must fail closed rather than drop circuits.
 _TRAILING_CIRCUIT_LIST_RE = re.compile(r"\s*(?:[,/&]|-\s*\d)")
-_PANEL_SCHEDULE_HEADING_RE = re.compile(r"\bPANEL\s+(?P<panel>[A-Z][A-Z0-9_.-]*)\s+SCHEDULE\b", re.IGNORECASE)
+_PANEL_SCHEDULE_HEADING_RE = re.compile(
+    r"\b(?:PANEL|PNL)\s+['\"\u2018\u2019\u201c\u201d]?(?P<panel>(?:[A-Z][A-Z0-9_.-]*|\d+[A-Z][A-Z0-9_.-]*))['\"\u2018\u2019\u201c\u201d]?\s+SCHEDULE\b",
+    re.IGNORECASE,
+)
 _PANEL_SCHEDULE_NUMBER_RE = re.compile(r"^\s*(?P<circuit>\d+)\s*$")
 _NOTES_HEADING_RE = re.compile(r"^\s*(?:(?:DETAIL|GENERAL)\s+)?NOTES?\b", re.IGNORECASE)
 _SCHEDULE_CIRCUIT_COLUMN_RE = re.compile(r"^\s*(?:CKT|CIRCUITS?)\s*$", re.IGNORECASE)

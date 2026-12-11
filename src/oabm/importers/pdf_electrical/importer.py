@@ -427,6 +427,26 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "motor_starter",
         0.94,
     ),
+    SymbolRule(
+        r"^(?!.*\b(?:COMBINATION|STARTERS?|PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD|FUSE|FUSED)\b)"
+        r".*\bCIRCUIT\s+BREAKERS?\b",
+        "equipment",
+        "breaker",
+        0.94,
+    ),
+    SymbolRule(
+        r"^(?!.*\b(?:BREAKER|BREAKERS|DISCONNECT|SWITCH|PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD)\b)"
+        r".*\bFUSES?\b",
+        "equipment",
+        "fuse",
+        0.94,
+    ),
+    SymbolRule(
+        r"\b(?:GROUND(?:ING)?\s+(?:ROD|ELECTRODE)S?|EARTH\s+GROUND)\b",
+        "equipment",
+        "ground_electrode",
+        0.94,
+    ),
     SymbolRule(r"\b(?:EVSE|CHARGER)[A-Z0-9]*\b", "device", "evse", 0.98),
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b).*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",

@@ -8522,3 +8522,33 @@ def test_lighting_heading_kind_ignores_cross_reference_notes() -> None:
         y_pt=100.0,
     )
     assert _lighting_heading_kind(actual_heading) == "fixture_schedule"
+def test_default_symbol_rules_classify_breaker_fuse_and_ground_electrode() -> None:
+    """Canonical single-line breaker, fuse, and grounding electrode legend labels classify."""
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _classify_semantic_text,
+    )
+
+    assert _classify_semantic_text("CIRCUIT BREAKER", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "breaker",
+    )
+    assert _classify_semantic_text("FUSE", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "fuse",
+    )
+    assert _classify_semantic_text("GROUND ROD", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "ground_electrode",
+    )
+    assert _classify_semantic_text("EARTH GROUND", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "ground_electrode",
+    )
+    # Combination starter and fused disconnect remain on their specific rules.
+    assert _classify_semantic_text(
+        "COMBINATION BREAKER / STARTER", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
+    )[0][:2] == ("equipment", "motor_starter")
+    assert _classify_semantic_text(
+        "FUSED DISCONNECT SWITCH", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
+    )[0][:2] == ("device", "disconnect")

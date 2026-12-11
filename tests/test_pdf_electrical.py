@@ -8491,3 +8491,34 @@ def test_default_symbol_rules_classify_generator_transfer_switch_and_motor_start
         "equipment",
         "panelboard",
     )
+
+
+def test_lighting_heading_kind_ignores_cross_reference_notes() -> None:
+    """Cross-reference directives pointing to a schedule or legend are not headings."""
+    from oabm.importers.pdf_electrical.importer import (
+        PdfTextObservation,
+        _lighting_heading_kind,
+    )
+
+    for text in (
+        "REFER TO FIXTURE SCHEDULE",
+        "SEE LIGHTING FIXTURE SCHEDULE ON SHEET E2",
+        "PER LIGHTING LEGEND",
+    ):
+        obs = PdfTextObservation(
+            element_id="p1:text:ref",
+            page=1,
+            text=text,
+            x_pt=100.0,
+            y_pt=100.0,
+        )
+        assert _lighting_heading_kind(obs) is None
+
+    actual_heading = PdfTextObservation(
+        element_id="p1:text:hdr",
+        page=1,
+        text="LUMINAIRE SCHEDULE",
+        x_pt=100.0,
+        y_pt=100.0,
+    )
+    assert _lighting_heading_kind(actual_heading) == "fixture_schedule"

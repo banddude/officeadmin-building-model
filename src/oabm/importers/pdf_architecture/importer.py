@@ -11,6 +11,35 @@ from __future__ import annotations
 import bisect
 import math
 import re
+
+_SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_CONSTRUCTION_PLANS_RE = re.compile(r"\bCONSTRUCTION\s+PLANS?\b")
+_CONSTRUCTION_OR_PRICING_PLANS_RE = re.compile(r"\b(?:CONSTRUCTION|PRICING)\s+PLANS?\b")
+_ARCH_SHEET_INLINE_RE = re.compile(r"\bA[-.]?\d")
+_ARCH_SHEET_LEADING_RE = re.compile(r"(?:^|\s)A[-.]?\d")
+_SHEET_CODE_FULL_RE = re.compile(r"[A-Z]{1,3}[-.]?\d+(?:[.-]\d+)*")
+_PP_SHEET_CODE_RE = re.compile(r"PP[-.]?\d+(?:[.-]\d+)*")
+_TITLE_REFERENCE_RE = re.compile(r"\b(?:SEE|REFER|REFERENCE|REFERENCES)\b")
+_ELECTRICAL_PLAN_TITLE_RE = re.compile(r"\b(?:ELECTRICAL|POWER|LIGHTING)\b.*\bPLANS?\b")
+_FLOOR_PLAN_TITLE_RE = re.compile(r"\bFLOOR\s+PLANS?\b")
+_FRAMING_GRADING_PLAN_RE = re.compile(r"\b(?:FRAMING|GRADING|DRAINAGE)\s+PLANS?\b")
+_COVER_OR_NOTES_TITLE_RE = re.compile(
+    r"(?:COVER(?: SHEET| PAGE)?|(?:DRAWING|SHEET) INDEX|INDEX(?: SHEET)?|"
+    r"(?:(?:GENERAL|STRUCTURAL|ELECTRICAL|ARCHITECTURAL) )?NOTES?|"
+    r"WALL PARTITION TYPES(?: EXTERIOR)?(?: INTERIOR)?)"
+)
+_OTHER_ARCH_TITLE_RE = re.compile(r"\b(?:DETAILS?|MILLWORK|ELEVATIONS?|SECTIONS?|SCHEDULES?)\b")
+_DRAWING_TITLE_LABEL_RE = re.compile(r"(?:DRAWING TITLE|SHEET TITLE|SHEET NAME)\s*:?")
+_SHEET_NO_LABEL_RE = re.compile(r"(?:SHEET NO|SHEET NUMBER)\s*:?")
+_NTS_WORD_RE = re.compile(r"\bNTS\b")
+_NUMERIC_MM_LABEL_RE = re.compile(r"[+-]?\d{4,5}(?:\.\d+)?(?:\s*MM)?", re.IGNORECASE)
+_ARC_EXCLUSION_TEXT_RE = re.compile(
+    r"\b(?:LEGEND|WALL TYPES?|SYMBOLS?|RADIUS|DIAMETER)\b", re.IGNORECASE
+)
+_RADIUS_OR_DIAMETER_RE = re.compile(r"\b(?:RADIUS|DIAMETER)\b", re.IGNORECASE)
+_DOOR_OR_WINDOW_PREFIX_RE = re.compile(r"^(DOOR|WINDOW)\b(.*)$", re.IGNORECASE)
+_DIM_X_SEP_RE = re.compile(r"\s+[X×]\s+", re.IGNORECASE)
+
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
@@ -341,11 +370,11 @@ class _PocheEdgeRun:
 
 
 def _clean_text(value: str) -> str:
-    return re.sub(r"\s+", " ", value.strip())
+    return " ".join(value.split())
 
 
 def _anchor(value: str) -> str:
-    token = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    token = _SLUG_NON_ALNUM_RE.sub("-", value.lower()).strip("-")
     return token or "unnamed"
 
 
@@ -415,12 +444,12 @@ _NON_FLOOR_PLAN_TITLE_RE = re.compile(r"\b(?:SITE|PLOT|VICINITY|ROOF)\s+PLANS?\b
 
 def _construction_title_and_sheet_mark(page: PdfPageObservation) -> bool:
     titles = any(
-        re.search(r"\bCONSTRUCTION\s+PLANS?\b", _clean_text(item.text).upper())
+        _CONSTRUCTION_PLANS_RE.search(_clean_text(item.text).upper())
         and item.center_pt[1] <= 0.25 * page.height_pt
         for item in page.texts
     )
     sheet_mark = any(
-        re.search(r"\bA[-.]?\d", _clean_text(item.text).upper())
+        _ARCH_SHEET_INLINE_RE.search(_clean_text(item.text).upper())
         and item.center_pt[0] >= 0.75 * page.width_pt
         and item.center_pt[1] <= 0.25 * page.height_pt
         for item in page.texts
@@ -432,7 +461,7 @@ def _construction_title_and_sheet_mark(page: PdfPageObservation) -> bool:
     # role and construction legend; a pricing note on an E sheet is not enough.
     title_block_marks = {
         _clean_text(item.text).upper() for item in page.texts
-        if re.fullmatch(r"[A-Z]{1,3}[-.]?\d+(?:[.-]\d+)*", _clean_text(item.text).upper())
+        if _SHEET_CODE_FULL_RE.fullmatch(_clean_text(item.text).upper())
         and item.center_pt[0] >= 0.75 * page.width_pt
         and item.center_pt[1] <= 0.25 * page.height_pt
     }
@@ -441,7 +470,7 @@ def _construction_title_and_sheet_mark(page: PdfPageObservation) -> bool:
         and any(_clean_text(item.text).upper() == "CONSTRUCTION LEGEND"
                 for item in page.texts)
         and len(title_block_marks) == 1
-        and any(re.fullmatch(r"PP[-.]?\d+(?:[.-]\d+)*", mark) for mark in title_block_marks)
+        and any(_PP_SHEET_CODE_RE.fullmatch(mark) for mark in title_block_marks)
     )
 
 
@@ -450,22 +479,20 @@ def _explicit_drawing_role(title: str | None) -> str | None:
     if title is None:
         return None
     title = title.replace("_", " ")
-    if re.search(r"\b(?:SEE|REFER|REFERENCE|REFERENCES)\b", title):
+    if _TITLE_REFERENCE_RE.search(title):
         return None
-    if re.search(r"\b(?:ELECTRICAL|POWER|LIGHTING)\b.*\bPLANS?\b", title):
+    if _ELECTRICAL_PLAN_TITLE_RE.search(title):
         return "electrical"
     # A named floor-plan component can share a sheet with a separate roof,
     # site or detail drawing. Keep those sheets for region-level handling.
     # FLOOR FRAMING PLAN does not contain an independent FLOOR PLAN component.
-    if re.search(r"\bFLOOR\s+PLANS?\b", title):
+    if _FLOOR_PLAN_TITLE_RE.search(title):
         return "architectural_plan"
     if (_NON_FLOOR_PLAN_TITLE_RE.search(title)
-            or re.search(r"\b(?:FRAMING|GRADING|DRAINAGE)\s+PLANS?\b", title)
-            or re.fullmatch(r"(?:COVER(?: SHEET| PAGE)?|(?:DRAWING|SHEET) INDEX|INDEX(?: SHEET)?|"
-                            r"(?:(?:GENERAL|STRUCTURAL|ELECTRICAL|ARCHITECTURAL) )?NOTES?|"
-                            r"WALL PARTITION TYPES(?: EXTERIOR)?(?: INTERIOR)?)", title)):
+            or _FRAMING_GRADING_PLAN_RE.search(title)
+            or _COVER_OR_NOTES_TITLE_RE.fullmatch(title)):
         return "other"
-    if re.search(r"\b(?:DETAILS?|MILLWORK|ELEVATIONS?|SECTIONS?|SCHEDULES?)\b", title):
+    if _OTHER_ARCH_TITLE_RE.search(title):
         return "other"
     if _FLOOR_TITLE_RE.fullmatch(title):
         return "architectural_plan"
@@ -489,7 +516,7 @@ def classify_page(page: PdfPageObservation) -> SheetClassification:
     ):
         if phrase in text:
             architectural_score += weight
-    if re.search(r"(?:^|\s)A[-.]?\d", text):
+    if _ARCH_SHEET_LEADING_RE.search(text):
         architectural_score += 2
     for phrase, weight in (
         ("ELECTRICAL", 6),
@@ -540,7 +567,7 @@ def _explicit_drawing_title(
 
     markers = [
         item for item in page.texts
-        if re.fullmatch(r"(?:DRAWING TITLE|SHEET TITLE|SHEET NAME)\s*:?", _clean_text(item.text).upper())
+        if _DRAWING_TITLE_LABEL_RE.fullmatch(_clean_text(item.text).upper())
         and item.center_pt[0] >= 0.70 * page.width_pt
         and item.center_pt[1] <= 0.30 * page.height_pt
     ]
@@ -552,7 +579,7 @@ def _explicit_drawing_title(
     local_left = max(0.70 * page.width_pt, marker.bbox_pt[0] - 2 * (marker.font_size_pt or 0))
     sheet_markers = [
         item for item in page.texts
-        if re.fullmatch(r"(?:SHEET NO|SHEET NUMBER)\s*:?", _clean_text(item.text).upper())
+        if _SHEET_NO_LABEL_RE.fullmatch(_clean_text(item.text).upper())
         and item.center_pt[0] >= local_left
         and item.center_pt[1] < marker.center_pt[1]
     ]
@@ -600,7 +627,7 @@ def _unlabeled_ruled_drawing_title(
     fonts. Missing/competing anchors leave the title unresolved.
     """
     marks = [item for item in page.texts
-             if re.fullmatch(r"[A-Z]{1,3}[-.]?\d+(?:[.-]\d+)*", _clean_text(item.text).upper())
+             if _SHEET_CODE_FULL_RE.fullmatch(_clean_text(item.text).upper())
              and item.center_pt[0] >= .85 * page.width_pt
              and item.center_pt[1] <= .15 * page.height_pt
              and item.font_size_pt is not None]
@@ -763,7 +790,7 @@ def _resolve_scale(
         })
         return None
     if not candidates:
-        nts = not_to_scale or any("NOT TO SCALE" in item.text.upper() or re.search(r"\bNTS\b", item.text.upper()) for item in page.texts)
+        nts = not_to_scale or any("NOT TO SCALE" in item.text.upper() or _NTS_WORD_RE.search(item.text.upper()) for item in page.texts)
         ambiguities.append(
             {
                 "page": page.page_number,
@@ -4463,11 +4490,7 @@ def _is_dimension_pattern_text(text: str) -> bool:
     if _find_dimension(cleaned) is not None:
         return True
     return bool(
-        re.fullmatch(
-            r"[+-]?\d{4,5}(?:\.\d+)?(?:\s*MM)?",
-            cleaned,
-            re.IGNORECASE,
-        )
+_NUMERIC_MM_LABEL_RE.fullmatch(cleaned)
     )
 
 
@@ -6812,9 +6835,7 @@ def _curved_wall_pairs(page, meters_per_point, options):
     boxes, _ = _title_block_exclusion(page)
     boxes = list(boxes)
     for text in page.texts:
-        if re.search(
-            r"\b(?:LEGEND|WALL TYPES?|SYMBOLS?|RADIUS|DIAMETER)\b", text.text, re.I
-        ):
+        if _ARC_EXCLUSION_TEXT_RE.search(text.text):
             containing = [
                 rect.bbox_pt
                 for rect in page.rects
@@ -6822,7 +6843,7 @@ def _curved_wall_pairs(page, meters_per_point, options):
             ]
             if containing:
                 boxes.append(min(containing, key=_bbox_area))
-            elif re.search(r"\b(?:RADIUS|DIAMETER)\b", text.text, re.I):
+            elif _RADIUS_OR_DIAMETER_RE.search(text.text):
                 x, y = text.center_pt
                 boxes.append((x - 144, y - 144, x + 144, y + 144))
     return arc_pairs(page, meters_per_point, options, boxes)
@@ -7650,12 +7671,12 @@ def _opening_annotations(page: PdfPageObservation) -> list[tuple[PdfTextObservat
     result = []
     for observation in page.texts:
         text = _clean_text(observation.text)
-        match = re.match(r"^(DOOR|WINDOW)\b(.*)$", text, re.IGNORECASE)
+        match = _DOOR_OR_WINDOW_PREFIX_RE.match(text)
         if not match:
             continue
         kind = match.group(1).lower()
         rest = match.group(2).strip(" :-")
-        separator = re.search(r"\s+[X×]\s+", rest, re.IGNORECASE)
+        separator = _DIM_X_SEP_RE.search(rest)
         if not separator:
             continue
         left = rest[: separator.start()].strip()
@@ -8212,7 +8233,7 @@ def _split_sheet(
     if split.regions:
         titles = [
             item for item in page.texts
-            if re.search(r"\b(?:CONSTRUCTION|PRICING)\s+PLANS?\b", _clean_text(item.text).upper())
+            if _CONSTRUCTION_OR_PRICING_PLANS_RE.search(_clean_text(item.text).upper())
             and item.center_pt[1] <= 0.25 * page.height_pt
         ]
         titled_regions = []

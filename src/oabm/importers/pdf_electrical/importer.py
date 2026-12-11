@@ -1900,7 +1900,10 @@ _GENERIC_DEVICE_TAGS: frozenset[str] = frozenset(
     }
 )
 
-_CIRCUIT_RE = re.compile(r"\b(?:CKT|CIRCUIT)\s*#?\s*(?P<number>[A-Z0-9.-]+)\b", re.IGNORECASE)
+_CIRCUIT_RE = re.compile(
+    r"(?<![A-Z0-9-])(?:CKT|CIRCUIT)(?:\s*#\s*|\s+)(?P<number>(?=[A-Z0-9.-]*\d)[A-Z0-9.-]+)\b",
+    re.IGNORECASE,
+)
 _HOMERUN_TAG_RE = re.compile(
     r"(?<![A-Z0-9_.-])(?P<panel>(?:[A-Z][A-Z0-9_.]*?|\d+[A-Z][A-Z0-9_.]*?))\s*-\s*(?P<circuits>\d+(?:\s*,\s*\d+)*)\b",
     re.IGNORECASE,

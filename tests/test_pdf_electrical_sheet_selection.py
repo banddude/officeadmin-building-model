@@ -1125,3 +1125,30 @@ def test_sheet_identity_choice_is_deterministic() -> None:
     )
 
     assert sheet_identity(document, 1) == sheet_identity(document, 1)
+
+
+def test_unseparated_sheet_id_is_recognized_when_labeled_in_title_block() -> None:
+    document = _identity_document(
+        ("SHEET ID", 560.0, 80.0, 8.0),
+        ("E101", 560.0, 50.0, 18.0),
+        ("ARCHITECTURAL BACKGROUND", 300.0, 400.0, 14.0),
+    )
+
+    assert sheet_identity(document, 1) == ("E-101", "electrical")
+
+
+def test_inline_labeled_unseparated_sheet_id_is_recognized_in_title_block() -> None:
+    document = _identity_document(
+        ("SHEET NO: E102", 560.0, 50.0, 14.0),
+    )
+
+    assert sheet_identity(document, 1) == ("E-102", "electrical")
+
+
+def test_labeled_unseparated_sheet_id_outside_title_block_is_ignored() -> None:
+    document = _identity_document(
+        ("SHEET ID", 250.0, 420.0, 8.0),
+        ("E101", 250.0, 390.0, 14.0),
+    )
+
+    assert sheet_identity(document, 1) == (None, "unknown")

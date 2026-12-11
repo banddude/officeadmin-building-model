@@ -94,6 +94,25 @@ _SHEET_ID_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Sheet-number caption patterns for title blocks that omit separators (e.g.
+# E201 paired with a nearby SHEET ID caption). Bare tokens elsewhere stay ignored.
+_SHEET_ID_LABEL_RE = re.compile(
+    r"^(?:SHEET\s*(?:ID|NO\.?|NUMBER|#)|DWG\.?\s*NO\.?)\s*:?$",
+    re.IGNORECASE,
+)
+_INLINE_LABELED_SHEET_ID_RE = re.compile(
+    r"\b(?:SHEET\s*(?:ID|NO\.?|NUMBER|#)|DWG\.?\s*NO\.?)\s*:?\s*"
+    r"(?P<prefix>ELEC|EL|E|FP|FA|ID|M|P|A|S|C)\s*(?P<number>\d{2,4}(?:\.\d{1,3})?)"
+    r"(?![-\w]|\.\d|[,/]\d)",
+    re.IGNORECASE,
+)
+_UNSEPARATED_SHEET_ID_RE = re.compile(
+    r"^(?P<prefix>ELEC|EL|E|FP|FA|ID|M|P|A|S|C)\s*(?P<number>\d{2,4}(?:\.\d{1,3})?)$",
+    re.IGNORECASE,
+)
+_LABELED_SHEET_ID_MAX_DX_PT = 140.0
+_LABELED_SHEET_ID_MAX_DY_PT = 100.0
+
 # Title-block discipline words, used only when a page prints no sheet number.
 _DISCIPLINE_WORD_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bELECTRICAL?\b", re.IGNORECASE), "electrical"),
@@ -482,6 +501,15 @@ def _identity_from_texts(
     candidates = _sheet_id_candidates(texts)
     band_candidates = _sheet_id_candidates(band_texts)
     if not band_candidates:
+        labeled_band_candidates = _labeled_band_sheet_id_candidates(band_texts)
+        if labeled_band_candidates:
+            sheet_id = _tally_candidates(
+                labeled_band_candidates,
+                corner=_title_block_corner(document, page, texts),
+                band=band,
+            )
+            prefix = sheet_id.split("-", 1)[0]
+            return sheet_id, _SHEET_PREFIX_DISCIPLINES[prefix]
         band_discipline = _discipline_word_fallback(band_texts)
         if band_discipline != "unknown":
             return None, band_discipline
@@ -524,6 +552,64 @@ def _sheet_id_candidates(
                     observation.font_size_pt,
                 )
             )
+    return candidates
+
+
+def _labeled_band_sheet_id_candidates(
+    band_texts: Sequence[PdfTextObservation],
+) -> list[tuple[str, float, float, float | None]]:
+    """Unseparated sheet ids explicitly anchored to a title-block label."""
+
+    candidates: list[tuple[str, float, float, float | None]] = []
+    label_positions: list[tuple[float, float]] = []
+    for observation in band_texts:
+        stripped = observation.text.strip()
+        if not stripped:
+            continue
+        inline_match = _INLINE_LABELED_SHEET_ID_RE.search(stripped)
+        if inline_match is not None:
+            prefix = inline_match.group("prefix").upper()
+            number = inline_match.group("number")
+            candidates.append(
+                (
+                    f"{prefix}-{number}",
+                    observation.x_pt,
+                    observation.y_pt,
+                    observation.font_size_pt,
+                )
+            )
+            continue
+        if _SHEET_ID_LABEL_RE.fullmatch(stripped):
+            label_positions.append((observation.x_pt, observation.y_pt))
+
+    if not label_positions:
+        return candidates
+
+    for label_x, label_y in label_positions:
+        best: tuple[float, tuple[str, float, float, float | None]] | None = None
+        for observation in band_texts:
+            stripped = observation.text.strip()
+            match = _UNSEPARATED_SHEET_ID_RE.fullmatch(stripped)
+            if match is None:
+                continue
+            dx = abs(observation.x_pt - label_x)
+            dy = abs(observation.y_pt - label_y)
+            if dx > _LABELED_SHEET_ID_MAX_DX_PT or dy > _LABELED_SHEET_ID_MAX_DY_PT:
+                continue
+            dist = (dx * dx + dy * dy) ** 0.5
+            prefix = match.group("prefix").upper()
+            number = match.group("number")
+            entry = (
+                f"{prefix}-{number}",
+                observation.x_pt,
+                observation.y_pt,
+                observation.font_size_pt,
+            )
+            if best is None or dist < best[0]:
+                best = (dist, entry)
+        if best is not None:
+            candidates.append(best[1])
+
     return candidates
 
 

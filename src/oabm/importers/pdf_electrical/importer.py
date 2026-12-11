@@ -2032,6 +2032,127 @@ _VOLTAGE_RE = re.compile(
     r"\b(?P<v1>\d+(?:\.\d+)?)Y?(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*V\b",
     re.IGNORECASE,
 )
+_INLINE_STATUS_PREFIX_RE = re.compile(r"^\s*\((?P<status>[ENR])\)\s*\S", re.IGNORECASE)
+_EQUIPMENT_RATING_TOKEN_RE = re.compile(
+    r"(?:"
+    r"(?:\d+(?:\.\d+)?\s*:\s*)?\d+(?:\.\d+)?Y?(?:\s*/\s*\d+(?:\.\d+)?)?\s*V(?:AC)?"
+    r"|\d+(?:\.\d+)?\s*(?:AMPS?|A|KVA|KW|KVAR|KAIC|KA)"
+    r"|[123]\s*PH(?:ASE)?"
+    r"|[234]\s*W(?:IRE)?"
+    r"|(?:AFC|KAIC|AIC)\s*:\s*\d+(?:\.\d+)?\s*KA"
+    r")",
+    re.IGNORECASE,
+)
+_STACKED_RATING_MAX_DX_PT = 24.0
+_STACKED_RATING_MAX_STEP_Y_PT = 18.0
+
+
+def _is_pure_equipment_rating_line(text: str) -> bool:
+    """Return True when a short single-line label carries only electrical rating tokens."""
+    stripped = text.strip()
+    if not stripped or len(stripped) > 64:
+        return False
+    if not _EQUIPMENT_RATING_TOKEN_RE.search(stripped):
+        return False
+    remainder = _EQUIPMENT_RATING_TOKEN_RE.sub("", stripped)
+    return re.fullmatch(r"[\s,;/:-]*", remainder) is not None
+
+
+def _inline_status_marker(
+    provenance: Sequence[Provenance],
+) -> tuple[str, str, str] | None:
+    """Extract an unambiguous leading (E)/(N)/(R) status prefix from text-pattern provenance."""
+    matched: list[tuple[str, str]] = []
+    for item in provenance:
+        if item.method != "pdf-text-pattern":
+            continue
+        source_text = item.attributes.get("source_text")
+        if not isinstance(source_text, str):
+            continue
+        match = _INLINE_STATUS_PREFIX_RE.match(source_text)
+        if not match:
+            continue
+        status = match.group("status").upper()
+        matched.append((status, item.source_element_id))
+    if not matched:
+        return None
+    statuses = {status for status, _ in matched}
+    if len(statuses) != 1:
+        return None
+    status, element_id = matched[0]
+    meaning = _FIELD_STATUS_MEANINGS.get(status)
+    if meaning is None:
+        return None
+    return status, meaning, element_id
+
+
+def _attach_stacked_equipment_ratings(
+    candidates: Mapping[str, _EntityCandidate],
+    texts: Sequence[PdfTextObservation],
+    document: PdfElectricalDocument,
+) -> None:
+    """Attach stacked rating-only lines directly below text-pattern equipment labels."""
+    equipment_by_page: dict[int, list[_EntityCandidate]] = {}
+    for candidate in candidates.values():
+        if candidate.entity_kind == "equipment" and candidate.primary_method == "pdf-text-pattern":
+            equipment_by_page.setdefault(candidate.page, []).append(candidate)
+    if not equipment_by_page:
+        return
+
+    rating_texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for obs in texts:
+        if obs.page in equipment_by_page and _is_pure_equipment_rating_line(obs.text):
+            rating_texts_by_page.setdefault(obs.page, []).append(obs)
+
+    for page, page_equipment in equipment_by_page.items():
+        rating_lines = rating_texts_by_page.get(page)
+        if not rating_lines:
+            continue
+        for candidate in page_equipment:
+            anchor_x = candidate.x_pt
+            prev_y = candidate.y_pt
+            used_ids = set(candidate.source_element_ids)
+            while True:
+                next_candidates = [
+                    obs
+                    for obs in rating_lines
+                    if obs.element_id not in used_ids
+                    and abs(obs.x_pt - anchor_x) <= _STACKED_RATING_MAX_DX_PT
+                    and 0.0 < (prev_y - obs.y_pt) <= _STACKED_RATING_MAX_STEP_Y_PT
+                ]
+                if not next_candidates:
+                    break
+                next_candidates.sort(
+                    key=lambda obs: (prev_y - obs.y_pt, abs(obs.x_pt - anchor_x), obs.element_id)
+                )
+                chosen = next_candidates[0]
+                own_dist = _distance_pt(candidate.x_pt, candidate.y_pt, chosen.x_pt, chosen.y_pt)
+                if any(
+                    other is not candidate
+                    and _distance_pt(other.x_pt, other.y_pt, chosen.x_pt, chosen.y_pt) <= own_dist
+                    for other in page_equipment
+                ):
+                    break
+                used_ids.add(chosen.element_id)
+                candidate.merge_source(
+                    element_id=chosen.element_id,
+                    text=chosen.text,
+                    symbol_name=None,
+                    x_pt=chosen.x_pt,
+                    y_pt=chosen.y_pt,
+                    confidence=min(0.90, candidate.confidence),
+                    provenance=_provenance(
+                        document,
+                        element_id=chosen.element_id,
+                        page=chosen.page,
+                        method="pdf-equipment-rating-line",
+                        confidence=min(0.90, candidate.confidence),
+                        attributes={"source_text": chosen.text},
+                    ),
+                    method="pdf-equipment-rating-line",
+                )
+                prev_y = chosen.y_pt
+
 _MOUNT_IN_RE = re.compile(
     r"(?P<value>\d+(?:\.\d+)?)\s*(?:\"|IN(?:CH(?:ES)?)?)\s*(?:A\.?F\.?F\.?|AFF)\b",
     re.IGNORECASE,
@@ -11915,6 +12036,8 @@ class ElectricalPdfImporter:
                     method="pdf-text-pattern",
                 )
 
+        _attach_stacked_equipment_ratings(candidates, texts, document)
+
         inframe_symbols_skipped: dict[int, int] = {}
         for symbol in symbols:
             if (symbol.page, symbol.element_id) in claimed_source_ids:
@@ -12559,12 +12682,20 @@ class ElectricalPdfImporter:
                         "status_meaning",
                         candidate.annotation_recognition["status_meaning"],
                     )
+            inline_status_source_id: str | None = None
+            if lane_attributes.get("status") is None:
+                inline_status = _inline_status_marker(candidate.provenance)
+                if inline_status is not None:
+                    inline_code, inline_meaning, inline_status_source_id = inline_status
+                    lane_attributes["status"] = inline_code
+                    lane_attributes["status_meaning"] = inline_meaning
             lane_attributes.update(
                 _scope_status_attributes(
                     lane_attributes.get("status"),
                     (
                         (candidate.shape_recognition or {}).get("status_source_element_id")
                         or (candidate.annotation_recognition or {}).get("status_source_element_id")
+                        or inline_status_source_id
                     ),
                     candidate.page,
                     scope_legends,

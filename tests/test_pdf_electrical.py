@@ -8056,3 +8056,33 @@ def test_default_symbol_rules_plural_lighting_and_exit_signage() -> None:
         )
         assert classification is not None, f"expected classification for {label!r}"
         assert classification[:2] == ("device", "exit_sign"), f"got {classification} for {label!r}"
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "SWITCHBOARD OR MOTOR CONTROL CENTER",
+        "TRANSFORMER TO REMAIN IN SERVICE",
+        "TRANSFORMER ROOM CLEARANCE",
+        "SWITCHGEAR SCHEDULE",
+        "SWITCHBOARD 200A",
+        "TRANSFORMER 75 KVA",
+    ],
+)
+def test_equipment_text_rules_reject_prose_and_ratings(prose):
+    from oabm.importers.pdf_electrical.importer import _text_entity_hits
+    assert _text_entity_hits(prose) == []
+
+
+@pytest.mark.parametrize(
+    "label,expected",
+    [
+        ("SWBD MSB", [("equipment", "switchboard", "MSB", 0.95)]),
+        ("TRANSFORMER 1T1", [("equipment", "transformer", "1T1", 0.95)]),
+        ("XFMR \u201cTX-2\u201d", [("equipment", "transformer", "TX-2", 0.95)]),
+        ("SWITCHBOARD A", [("equipment", "switchboard", "A", 0.95)]),
+    ],
+)
+def test_equipment_text_rules_accept_real_tags(label, expected):
+    from oabm.importers.pdf_electrical.importer import _text_entity_hits
+    assert _text_entity_hits(label) == expected

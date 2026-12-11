@@ -515,7 +515,15 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.94,
     ),
     SymbolRule(r"^(?!.*\b(?:ELECTRICAL|POWER|DATA|TELE|TELEPHONE)\b.*\b(?:JBOX|J-?BOX|JUNCTION\s+BOX)\b).*\b(?:(?:JBOX|J-?BOX|JB)[A-Z0-9]*|JUNCTION\s+BOX)\b", "device", "junction_box", 0.94),
-    SymbolRule(r"\b(?:LUMINAIRE|LIGHT|LTG|FIXTURE|SCONCE|FLOODLIGHT|DOWNLIGHT|TROFFER)\b", "device", "luminaire", 0.91),
+    SymbolRule(r"\bEXIT\s+(?:SIGNAGE|SIGNS?)\b", "device", "exit_sign", 0.95),
+    # Exit signs (including exit/emergency light combos) classify as exit_sign.
+    SymbolRule(
+        r"^(?!.*\bEXIT\s+(?:SIGNAGE|SIGNS?)\b)"
+        r".*\b(?:LUMINAIRES?|LIGHTS?|LTG|FIXTURES?|SCONCES?|FLOODLIGHTS?|DOWNLIGHTS?|TROFFERS?)\b",
+        "device",
+        "luminaire",
+        0.91,
+    ),
     # A pendant control station is not a luminaire.
     SymbolRule(
         r"^(?!.*\b(?:STATION|CONTROL|MOUNTED|PANEL|RACK|BOARD|CABINET)\b)"

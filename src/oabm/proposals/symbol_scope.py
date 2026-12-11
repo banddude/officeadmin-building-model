@@ -152,13 +152,15 @@ def source_scope_provenance(proposals):
         scope = SymbolScope.from_dict(row['scope'])
         sources = {image['id']: image for image in row['scope_sources']}
         for claim in scope.claims:
+            claim_dict = claim.to_dict()
             for evidence in claim.evidence:
                 image = sources[evidence.image_id]
                 source = image['source']
+                evidence_dict = evidence.to_dict()
                 records.append(Provenance(
                     source_kind='ai-proposed', source_id=source['source_id'], page=source['page'],
                     source_element_id=stable_id('symbol-scope-evidence', digest({
-                        'source':source, 'image_sha256':image['sha256'], 'evidence':evidence.to_dict()})),
+                        'source':source, 'image_sha256':image['sha256'], 'evidence':evidence_dict})),
                     method='ai-symbol-source-scope-v1', derivation='inferred',
                     confidence=min(row['confidence'], claim.confidence),
                     scope_paths=('attributes.pdf_electrical',),
@@ -167,7 +169,7 @@ def source_scope_provenance(proposals):
                         'document_sha256':source['document_sha256'],
                         'image_sha256':image['sha256'], 'image_id':image['id'],
                         'source_image':fast_json_copy(image),
-                        'claim':claim.to_dict(), 'evidence':evidence.to_dict(),
+                        'claim':fast_json_copy(claim_dict), 'evidence':evidence_dict,
                         'request_fingerprint':row['request_fingerprint'],
                         'result_fingerprint':row['result_fingerprint']}))
     return tuple(records)

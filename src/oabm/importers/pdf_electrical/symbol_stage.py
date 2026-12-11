@@ -5,7 +5,6 @@ not attestations: intake rebuilds them from source-verified adapter runs.
 """
 from __future__ import annotations
 
-import copy
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -216,17 +215,7 @@ def _duplicate_groups(rows):
     return tuple(sorted(tuple(sorted(v)) for v in groups.values() if len(v) > 1))
 
 
-def _fast_copy(value):
-    t = type(value)
-    if t is str or t is int or t is float or t is bool or value is None:
-        return value
-    if t is dict:
-        return {k: _fast_copy(v) for k, v in value.items()}
-    if t is list:
-        return [_fast_copy(v) for v in value]
-    if t is tuple:
-        return tuple(_fast_copy(v) for v in value)
-    return copy.deepcopy(value)
+from oabm._fast_asdict import fast_json_copy as _fast_copy
 
 
 def _review_from_rows(rows, coverage):

@@ -1,18 +1,6 @@
 from __future__ import annotations
 
-import copy
-
-def _fast_copy(value):
-    t = type(value)
-    if t is str or t is int or t is float or t is bool or value is None:
-        return value
-    if t is dict:
-        return {k: _fast_copy(v) for k, v in value.items()}
-    if t is list:
-        return [_fast_copy(v) for v in value]
-    if t is tuple:
-        return tuple(_fast_copy(v) for v in value)
-    return copy.deepcopy(value)
+from oabm._fast_asdict import fast_json_copy as _fast_copy
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace

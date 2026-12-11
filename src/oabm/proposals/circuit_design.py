@@ -627,7 +627,8 @@ def compile_circuit_review(run, decision, *, review_policy, model, review, place
     authority=next((a for a in review_policy.authorities if a.id==decision.actor_id and a.kind==decision.actor_kind),None)
     if authority is None:raise ContractError('review actor is not authorized by trusted caller policy')
     decision.selection.validate_for(run.request)
-    if not {digest(m.to_dict()) for m in run_output.missing_inputs}<={digest(m.to_dict()) for m in decision.selection.missing_inputs}:
+    selection_missing_dicts=[m.to_dict() for m in decision.selection.missing_inputs]
+    if not {digest(m.to_dict()) for m in run_output.missing_inputs}<={digest(d) for d in selection_missing_dicts}:
         raise ContractError('review cannot erase missing facts; recapture with new evidence')
     selection=decision.selection
     profile=next((p for p in run.request.profiles if p.id==selection.profile_id),None)
@@ -654,7 +655,7 @@ def compile_circuit_review(run, decision, *, review_policy, model, review, place
                 'ai_request_fingerprint':run_request_fp,'ai_output_fingerprint':run_output_fp,
                 'execution_fingerprint':run.attempts[0].request_fingerprint,
                 'selected_profile_fingerprint':profile_fp,
-                'missing_inputs':[m.to_dict() for m in selection.missing_inputs],
+                'missing_inputs':selection_missing_dicts,
                 'meaning':'Explicit caller-authorized design instruction; not source observation or reviewer authentication.'}))
     authorization=PlacementEvidence(source_id=review_policy_fp,
         document_sha256=authority.authorization_document_sha256,kind='project_decision',

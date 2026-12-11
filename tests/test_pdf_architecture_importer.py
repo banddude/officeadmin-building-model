@@ -1637,6 +1637,11 @@ def test_room_label_candidate_matrix_rejects_noise_and_keeps_room_names() -> Non
         "EVERY PARTITION RUNS PAST GRID LINE M WITHOUT EXCEPTION"
     ) == "sentence_note"
     assert _room_label_rejection_reason("S") == "single_character"
+    assert _room_label_rejection_reason("1 /") == "dimension_string"
+    assert _room_label_rejection_reason("/ 2") == "dimension_string"
+    assert _room_label_rejection_reason("' -") == "dimension_string"
+    assert _room_label_rejection_reason(". 00") == "dimension_string"
+    assert _room_label_rejection_reason("1 0") == "dimension_string"
     assert _room_label_rejection_reason("STUDIO") is None
     assert _room_label_rejection_reason("(E) LOBBY") is None
     assert _room_label_rejection_reason("214") is None

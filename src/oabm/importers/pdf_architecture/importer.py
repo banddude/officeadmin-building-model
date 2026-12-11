@@ -2879,6 +2879,8 @@ def _room_label_rejection_reason(name: str) -> str | None:
         return "sentence_note"
     if len(name) == 1:
         return "single_character"
+    if not any(ch.isalpha() for ch in name) and not _ROOM_NUMBER_RE.fullmatch(name):
+        return "dimension_string"
     return None
 
 

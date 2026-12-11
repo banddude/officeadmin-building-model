@@ -204,3 +204,27 @@ def test_legacy_default_and_explicit_legacy_keep_pinned_prechange_bytes():
 def test_circuit_policy_rejects_unknown_values(value):
     with pytest.raises(ElectricalPdfError, match="circuit_policy must be 'legacy' or 'defer_all'"):
         ElectricalPdfImporter(circuit_policy=value)
+
+
+def test_circuit_regex_requires_digit_and_ignores_prose_phrases():
+    from oabm.importers.pdf_electrical.importer import _CIRCUIT_RE
+
+    for valid, expected in (
+        ("CKT 1", "1"),
+        ("CKT #14", "14"),
+        ("CIRCUIT 2A", "2A"),
+        ("CKT 1-3", "1-3"),
+        ("CIRCUIT A1", "A1"),
+    ):
+        match = _CIRCUIT_RE.search(valid)
+        assert match is not None, valid
+        assert match.group("number") == expected
+
+    for prose in (
+        "INSTALL CIRCUIT BREAKER",
+        "SHORT-CIRCUIT DUTY",
+        "SHORT-CIRCUIT 10A",
+        "CIRCUIT WIRING",
+        "CIRCUIT INDEX",
+    ):
+        assert _CIRCUIT_RE.search(prose) is None, prose

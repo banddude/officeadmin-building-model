@@ -201,11 +201,9 @@ def validate_physical_route_schedule(payload, model):
     try:
         text = bounded_source_json(payload)
         def unique(rows):
-            result = {}
-            for key, value in rows:
-                if key in result:
-                    raise ContractError("duplicate report JSON key")
-                result[key] = value
+            result = dict(rows)
+            if len(result) != len(rows):
+                raise ContractError("duplicate report JSON key")
             return result
         actual = json.loads(text, object_pairs_hook=unique)
         expected = generate_physical_route_schedule(model)

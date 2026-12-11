@@ -53,11 +53,13 @@ def _reference(value: Any, label: str) -> str:
 
 def _strict_json_loads(payload: str | bytes, label: str) -> Any:
     def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError(f"{label} contains duplicate JSON key {key!r}")
-            result[key] = value
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            seen: set[str] = set()
+            for key, _ in pairs:
+                if key in seen:
+                    raise ValueError(f"{label} contains duplicate JSON key {key!r}")
+                seen.add(key)
         return result
 
     try:

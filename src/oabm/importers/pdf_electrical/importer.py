@@ -7,6 +7,35 @@ from functools import lru_cache
 import math
 import re
 
+_NOTE_PREFIX_RE = re.compile(r"\s*(?:NOTE|KEYNOTE|GENERAL\s+NOTE)\b", re.IGNORECASE)
+_SHORT_ALPHA_TAG_RE = re.compile(r"[A-Z]{1,4}")
+_INDICATES_PREFIX_RE = re.compile(r"^(?:INDICATES|DENOTES)\s+")
+_DEMO_CUE_RE = re.compile(r"\b(?:REMOV|DEMOLISH|DEMO\b)")
+_EXISTING_STATUS_RE = re.compile(
+    r"EXISTING(?:\s+(?:DEVICES?|(?:LIGHT\s+)?FIXTURES?|(?:ELECTRICAL\s+)?OUTLETS?))?(?:\s+TO\s+REMAIN)?"
+)
+_NEW_STATUS_RE = re.compile(
+    r"NEW(?:\s+(?:DEVICES?|(?:LIGHT\s+)?FIXTURES?|(?:ELECTRICAL\s+)?OUTLETS?|WORK|CONSTRUCTION))?"
+)
+_NON_ALNUM_DOT_DASH_RE = re.compile(r"[^A-Z0-9.\-]+")
+_NON_ALNUM_UPPER_RE = re.compile(r"[^A-Z0-9]+")
+_HAS_ALPHA_RE = re.compile(r"[A-Za-z]")
+_ELEC_SHEET_ALIAS_RE = re.compile(
+    r"(?:SHEET\s+)?(E(?:-\d{1,4}|\d{1,3}(?:\.\d{1,3})?))", re.IGNORECASE
+)
+_TROFFER_RE = re.compile(r"\bTROFFER\b", re.IGNORECASE)
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+_TRADE_ROOM_QUALIFIER_RE = re.compile(
+    r"\b(?:PLUMBING|MECHANICAL|HVAC|SANITARY)\s+"
+    r"(?:(?:EQUIPMENT|SERVICE)\s+)?(?:ROOMS?|AREAS?|SPACES?)\b"
+)
+_WATTAGE_VALUE_RE = re.compile(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:W|WATT|WATTS)?\b", re.IGNORECASE)
+_MOUNTING_WALL_RE = re.compile(r"\bWALL(?:\s+MTD|\s+MOUNTED)?\b")
+_MOUNTING_CEILING_RE = re.compile(r"\bCEILING(?:\s+MTD|\s+MOUNTED)?\b")
+_MOUNTING_FLOOR_RE = re.compile(r"\bFLOOR(?:\s+MTD|\s+MOUNTED)?\b")
+_MOUNTING_POLE_RE = re.compile(r"\bPOLE(?:\s+MTD|\s+MOUNTED)?\b")
+
+
 import numpy as np
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -2202,7 +2231,7 @@ def _classify_symbol(
 
 
 def _text_entity_hits(text: str) -> list[tuple[str, str, str, float]]:
-    if re.match(r"\s*(?:NOTE|KEYNOTE|GENERAL\s+NOTE)\b", text, re.IGNORECASE):
+    if _NOTE_PREFIX_RE.match(text):
         return []
     if _CIRCUIT_RE.search(text):
         # A circuit callout can name equipment and loads without locating them.
@@ -2217,7 +2246,7 @@ def _text_entity_hits(text: str) -> list[tuple[str, str, str, float]]:
         if tag not in _PANEL_PROSE_TAGS and (
             tag in _PANEL_BARE_TAGS
             or _PANEL_NUMBERED_TAG_RE.fullmatch(tag)
-            or (has_rating and re.fullmatch(r"[A-Z]{1,4}", tag))
+            or (has_rating and _SHORT_ALPHA_TAG_RE.fullmatch(tag))
         ):
             hits.append(("equipment", "panelboard", tag, 0.97))
     for pattern, canonical_type in _EQUIPMENT_TEXT_RULES:
@@ -2554,14 +2583,14 @@ def _scope_meaning(text: str) -> str | None:
     upper = " ".join(text.upper().split())
     if len(upper) > _SCOPE_LEGEND_MAX_MEANING_CHARS:
         return None
-    upper = re.sub(r"^(?:INDICATES|DENOTES)\s+", "", upper.rstrip("."))
+    upper = _INDICATES_PREFIX_RE.sub("", upper.rstrip("."))
     if "RELOCAT" in upper:
         return SCOPE_RELOCATED
-    if re.search(r"\b(?:REMOV|DEMOLISH|DEMO\b)", upper):
+    if _DEMO_CUE_RE.search(upper):
         return SCOPE_REMOVED
-    if re.fullmatch(r"EXISTING(?:\s+(?:DEVICES?|(?:LIGHT\s+)?FIXTURES?|(?:ELECTRICAL\s+)?OUTLETS?))?(?:\s+TO\s+REMAIN)?", upper):
+    if _EXISTING_STATUS_RE.fullmatch(upper):
         return SCOPE_EXISTING
-    if re.fullmatch(r"NEW(?:\s+(?:DEVICES?|(?:LIGHT\s+)?FIXTURES?|(?:ELECTRICAL\s+)?OUTLETS?|WORK|CONSTRUCTION))?", upper):
+    if _NEW_STATUS_RE.fullmatch(upper):
         return SCOPE_NEW
     return None
 
@@ -5309,7 +5338,7 @@ def _is_glyph_cluster(cluster: _VectorCluster) -> bool:
 
 
 def _normalize_legend_alias(value: str) -> str:
-    cleaned = re.sub(r"[^A-Z0-9.\-]+", " ", value.upper())
+    cleaned = _NON_ALNUM_DOT_DASH_RE.sub(" ", value.upper())
     return " ".join(cleaned.split())
 
 
@@ -5383,7 +5412,7 @@ def _annotation_code(
     if symbol.source_kind != "annotation:square":
         return None
     raw = " ".join(str(symbol.metadata.get("contents") or "").split())
-    normalized = re.sub(r"[^A-Z0-9]+", " ", raw.upper()).strip()
+    normalized = _NON_ALNUM_UPPER_RE.sub(" ", raw.upper()).strip()
     if (
         not raw
         or not normalized
@@ -5457,11 +5486,7 @@ def _annotation_code_legend_match(
         rf"(?<![A-Z0-9]){re.escape(normalized_code)}(?![A-Z0-9])"
     )
     for entry in entries:
-        normalized_label = re.sub(
-            r"[^A-Z0-9]+",
-            " ",
-            entry.label.text.upper(),
-        ).strip()
+        normalized_label = _NON_ALNUM_UPPER_RE.sub(" ", entry.label.text.upper()).strip()
         if code_pattern.search(normalized_label):
             verbatim.append(entry)
 
@@ -5560,7 +5585,7 @@ def _is_short_legend_label(observation: PdfTextObservation) -> bool:
         return False
     if len(text.split()) > _LEGEND_MAX_LABEL_WORDS:
         return False
-    if not re.search(r"[A-Za-z]", text):
+    if not _HAS_ALPHA_RE.search(text):
         return False
     if observation.font_size_pt is not None and observation.font_size_pt > 18.0:
         return False
@@ -5586,7 +5611,7 @@ def _looks_like_section_heading(observation: PdfTextObservation) -> bool:
     words = _legend_heading_words(observation)
     if not words or len(words) > _LEGEND_SECTION_HEADING_MAX_WORDS:
         return False
-    return bool(re.search(r"[A-Za-z]", text))
+    return bool(_HAS_ALPHA_RE.search(text))
 
 
 def _legend_group_bounds(
@@ -5748,7 +5773,7 @@ def _dense_legend_group_is_valid(
         return False
 
     numeric_rows = sum(
-        not re.search(r"[A-Za-z]", " ".join(observation.text.split()))
+        not _HAS_ALPHA_RE.search(" ".join(observation.text.split()))
         for observation in nearby_text
     )
     if numeric_rows * 2 >= len(nearby_text):
@@ -5777,28 +5802,24 @@ def _heading_is_explicitly_referenced_from_other_page(
         if observation.page != heading.page:
             continue
         normalized = _normalize_legend_alias(observation.text)
-        sheet_match = re.fullmatch(
-            r"(?:SHEET\s+)?(E(?:-\d{1,4}|\d{1,3}(?:\.\d{1,3})?))",
-            normalized,
-            re.IGNORECASE,
-        )
+        sheet_match = _ELEC_SHEET_ALIAS_RE.fullmatch(normalized)
         if sheet_match:
             aliases.add(sheet_match.group(1).upper())
 
+    alias_patterns = [
+        re.compile(rf"(?<![A-Z0-9]){re.escape(alias)}(?![A-Z0-9])")
+        for alias in aliases
+        if alias
+    ]
+    if not alias_patterns:
+        return False
     for observation in texts:
         if observation.page == heading.page:
             continue
         if not _LEGEND_REFERENCE_CUE_RE.search(observation.text):
             continue
         normalized = _normalize_legend_alias(observation.text)
-        if any(
-            alias
-            and re.search(
-                rf"(?<![A-Z0-9]){re.escape(alias)}(?![A-Z0-9])",
-                normalized,
-            )
-            for alias in aliases
-        ):
+        if any(pattern.search(normalized) for pattern in alias_patterns):
             return True
     return False
 
@@ -6046,7 +6067,7 @@ def _legend_row_candidates(
             row_classification = classification
             row_ranked = tuple(ranked)
             if (classification is not None and classification[:2] == ("device", "luminaire")
-                    and re.search(r"\bTROFFER\b", label.text, re.I)
+                    and _TROFFER_RE.search(label.text)
                     and not _nested_rectangle_sample(cluster)):
                 # A clipped/dashed sample can leave only two unrelated strokes.
                 # Do not promote that fragment into a fixture prototype merely
@@ -7350,11 +7371,7 @@ def _legend_page_aliases(
         if observation.page not in aliases:
             continue
         normalized = _normalize_legend_alias(observation.text)
-        sheet_match = re.fullmatch(
-            r"(?:SHEET\s+)?(E(?:-\d{1,4}|\d{1,3}(?:\.\d{1,3})?))",
-            normalized,
-            re.IGNORECASE,
-        )
+        sheet_match = _ELEC_SHEET_ALIAS_RE.fullmatch(normalized)
         if sheet_match:
             aliases[observation.page].add(sheet_match.group(1).upper())
     return {
@@ -7376,6 +7393,11 @@ def _resolve_explicit_legend_references(
         for alias in aliases:
             alias_to_pages.setdefault(alias, set()).add(page)
 
+    alias_patterns = [
+        (alias, re.compile(rf"(?<![A-Z0-9]){re.escape(alias)}(?![A-Z0-9])"))
+        for alias in alias_to_pages
+        if alias
+    ]
     references: list[_LegendReference] = []
     unresolved: list[dict[str, Any]] = []
     for observation in texts:
@@ -7384,12 +7406,8 @@ def _resolve_explicit_legend_references(
         normalized = _normalize_legend_alias(observation.text)
         matched_aliases = [
             alias
-            for alias in alias_to_pages
-            if alias
-            and re.search(
-                rf"(?<![A-Z0-9]){re.escape(alias)}(?![A-Z0-9])",
-                normalized,
-            )
+            for alias, pattern in alias_patterns
+            if pattern.search(normalized)
         ]
         if not matched_aliases:
             continue
@@ -7614,7 +7632,7 @@ def _provenance(
 
 
 def _normalize_lighting_tag(value: str) -> str | None:
-    cleaned = re.sub(r"\s+", "", value.strip().upper())
+    cleaned = _WHITESPACE_RUN_RE.sub("", value.strip().upper())
     if not cleaned or _LIGHTING_TAG_RE.fullmatch(cleaned) is None:
         return None
     return cleaned
@@ -7625,11 +7643,7 @@ def _lighting_heading_kind(observation: PdfTextObservation) -> str | None:
     words = set(normalized.split())
     # A named room qualifies the location, not the drawing discipline. Keep
     # explicit trade headings excluded, including mixed/ambiguous headings.
-    discipline_text = re.sub(
-        r"\b(?:PLUMBING|MECHANICAL|HVAC|SANITARY)\s+"
-        r"(?:(?:EQUIPMENT|SERVICE)\s+)?(?:ROOMS?|AREAS?|SPACES?)\b",
-        "", normalized,
-    )
+    discipline_text = _TRADE_ROOM_QUALIFIER_RE.sub("", normalized)
     if set(discipline_text.split()) & {"PLUMBING", "MECHANICAL", "HVAC", "SANITARY"}:
         return None
     if words & {"ARCHITECTURAL", "STRUCTURAL"} and not words & {
@@ -8635,7 +8649,7 @@ def _lighting_schedule_attributes(row: _LightingScheduleRow) -> dict[str, Any]:
     attributes: dict[str, Any] = dict(row.fields)
     wattage = row.fields.get("wattage")
     if wattage:
-        match = re.search(r"(?<!\d)(\d+(?:\.\d+)?)\s*(?:W|WATT|WATTS)?\b", wattage, re.I)
+        match = _WATTAGE_VALUE_RE.search(wattage)
         if match:
             attributes["wattage_w"] = float(match.group(1))
     if row.cell_evidence:
@@ -9292,9 +9306,9 @@ def _recognize_lighting(
             continue
         nearby_switch_code = any(
             observation.page == cluster.page
-            and re.sub(r"\s+", "", observation.text.strip().upper())
+            and _WHITESPACE_RUN_RE.sub("", observation.text.strip().upper())
             in _LIGHTING_SWITCH_CODES
-            and re.sub(r"\s+", "", observation.text.strip().upper())
+            and _WHITESPACE_RUN_RE.sub("", observation.text.strip().upper())
             not in fixture_tags_by_page.get(cluster.page, set())
             and _distance_pt(
                 cluster.center_pt[0],
@@ -9375,7 +9389,7 @@ def _recognize_lighting(
             continue
         if observation.element_id in fixture_field_text_ids:
             continue
-        code = re.sub(r"\s+", "", observation.text.strip().upper())
+        code = _WHITESPACE_RUN_RE.sub("", observation.text.strip().upper())
         switch_classification = _LIGHTING_SWITCH_CODES.get(code)
         if switch_classification is None:
             continue
@@ -10592,13 +10606,13 @@ def _mounting_heights_m(texts: Iterable[str]) -> list[float]:
 def _host_hints(texts: Iterable[str]) -> list[str]:
     joined = " ".join(texts).upper()
     hints: set[str] = set()
-    if re.search(r"\bWALL(?:\s+MTD|\s+MOUNTED)?\b", joined):
+    if _MOUNTING_WALL_RE.search(joined):
         hints.add("wall")
-    if re.search(r"\bCEILING(?:\s+MTD|\s+MOUNTED)?\b", joined):
+    if _MOUNTING_CEILING_RE.search(joined):
         hints.add("ceiling")
-    if re.search(r"\bFLOOR(?:\s+MTD|\s+MOUNTED)?\b", joined):
+    if _MOUNTING_FLOOR_RE.search(joined):
         hints.add("floor")
-    if re.search(r"\bPOLE(?:\s+MTD|\s+MOUNTED)?\b", joined):
+    if _MOUNTING_POLE_RE.search(joined):
         hints.add("pole")
     return sorted(hints)
 
@@ -10606,7 +10620,7 @@ def _host_hints(texts: Iterable[str]) -> list[str]:
 def _looks_like_note(text: str) -> bool:
     upper = text.upper()
     return bool(
-        re.match(r"\s*(?:NOTE|KEYNOTE|GENERAL\s+NOTE)\b", upper)
+        _NOTE_PREFIX_RE.match(upper)
         or " AFF" in upper
         or "MOUNT" in upper
         or " MTD" in upper

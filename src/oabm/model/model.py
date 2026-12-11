@@ -4,6 +4,7 @@ import json
 import math
 import types
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, TypeVar, Union, get_args, get_origin, get_type_hints
 
@@ -1216,9 +1217,17 @@ def _port_matches_route_tangent(route: Route, port: Port, tolerance_m: float,
     return False
 
 
+@lru_cache(maxsize=256)
+def _dataclass_field_names(cls: type) -> tuple[str, ...]:
+    return tuple(item.name for item in fields(cls))
+
+
 def _encode(value: Any) -> Any:
+    value_type = type(value)
+    if value_type is str or value_type is int or value_type is float or value_type is bool or value is None:
+        return value
     if is_dataclass(value) and not isinstance(value, type):
-        encoded = {item.name: _encode(getattr(value, item.name)) for item in fields(value)}
+        encoded = {name: _encode(getattr(value, name)) for name in _dataclass_field_names(value_type)}
         if isinstance(value, BuildingModel) and value.schema_version != SITE_SCHEMA_VERSION:
             for name in SITE_FIELDS:encoded.pop(name)
         if isinstance(value, BuildingModel) and value.schema_version == SCHEMA_VERSION:
@@ -1364,16 +1373,24 @@ def upgrade_to_v1_8(model: BuildingModel) -> BuildingModel:
 T = TypeVar("T")
 
 
+@lru_cache(maxsize=256)
+def _dataclass_decode_spec(cls: type) -> tuple[frozenset[str], tuple[tuple[Any, Any], ...]]:
+    cls_fields = fields(cls)
+    hints = get_type_hints(cls)
+    field_names = frozenset(item.name for item in cls_fields)
+    field_specs = tuple((item, hints.get(item.name, item.type)) for item in cls_fields)
+    return field_names, field_specs
+
+
 def _decode_dataclass(cls: type[T], data: Mapping[str, Any]) -> T:
     if not isinstance(data, Mapping):
         raise ContractError(f"{cls.__name__} must be an object")
-    field_map = {item.name: item for item in fields(cls)}
-    unknown = set(data) - set(field_map)
+    field_names, field_specs = _dataclass_decode_spec(cls)
+    unknown = set(data) - field_names
     if unknown:
         raise ContractError(f"{cls.__name__} has unknown field(s): {', '.join(sorted(unknown))}")
-    hints = get_type_hints(cls)
     kwargs: dict[str, Any] = {}
-    for item in fields(cls):
+    for item, field_type in field_specs:
         if not item.init:
             strict_tags = (PhysicalRoute, LineSegment3D, QuarterArc3D, PhysicalRouteRequirements, PhysicalRoutingContext, PhysicalRoutingObjective)
             if (item.name == "kind" or cls in strict_tags) and item.name not in data:
@@ -1384,7 +1401,7 @@ def _decode_dataclass(cls: type[T], data: Mapping[str, Any]) -> T:
                 )
             continue
         if item.name in data:
-            kwargs[item.name] = _decode_value(hints.get(item.name, item.type), data[item.name])
+            kwargs[item.name] = _decode_value(field_type, data[item.name])
         elif item.default is MISSING and item.default_factory is MISSING:
             raise ContractError(f"{cls.__name__} is missing required field {item.name!r}")
     try:

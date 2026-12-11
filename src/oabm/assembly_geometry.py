@@ -360,6 +360,10 @@ def _positive_finite(value: float, label: str) -> float:
 
 
 def _finite_number(value: object, label: str) -> float:
+    if type(value) is float:
+        if math.isfinite(value):
+            return value
+        raise GeometryInputError(f"{label} must be a finite number")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise GeometryInputError(f"{label} must be a finite number")
     try:
@@ -377,27 +381,39 @@ def _ensure_finite(value: float, label: str) -> None:
 
 
 def _vector3(value: object, label: str) -> Vertex3:
-    if all(hasattr(value, attribute) for attribute in ("x", "y", "z")):
-        raw = (getattr(value, "x"), getattr(value, "y"), getattr(value, "z"))
+    if type(value) is tuple and len(value) == 3:
+        rx, ry, rz = value
+    elif hasattr(value, "x") and hasattr(value, "y") and hasattr(value, "z"):
+        rx, ry, rz = value.x, value.y, value.z
     elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)) and len(value) == 3:
-        raw = (value[0], value[1], value[2])
+        rx, ry, rz = value[0], value[1], value[2]
     else:
         raise GeometryInputError(f"{label} must be a 3D point or 3-value tuple")
-    return tuple(_finite_number(component, label) for component in raw)  # type: ignore[return-value]
+    return (
+        _finite_number(rx, label),
+        _finite_number(ry, label),
+        _finite_number(rz, label),
+    )
 
 
 def _quaternion_xyzw(value: object, label: str) -> QuaternionXYWZ:
-    if all(hasattr(value, attribute) for attribute in ("x", "y", "z", "w")):
-        raw = tuple(getattr(value, attribute) for attribute in ("x", "y", "z", "w"))
+    if type(value) is tuple and len(value) == 4:
+        rx, ry, rz, rw = value
+    elif hasattr(value, "x") and hasattr(value, "y") and hasattr(value, "z") and hasattr(value, "w"):
+        rx, ry, rz, rw = value.x, value.y, value.z, value.w
     elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)) and len(value) == 4:
-        raw = tuple(value)
+        rx, ry, rz, rw = value[0], value[1], value[2], value[3]
     else:
         raise GeometryInputError(f"{label} must be an xyzw quaternion")
-    quaternion = tuple(_finite_number(component, label) for component in raw)
-    norm = math.hypot(*quaternion)
+    x = _finite_number(rx, label)
+    y = _finite_number(ry, label)
+    z = _finite_number(rz, label)
+    w = _finite_number(rw, label)
+    norm = math.hypot(x, y, z, w)
     if not math.isfinite(norm) or norm == 0.0 or abs(norm - 1.0) > 1e-5:
         raise GeometryInputError(f"{label} must be normalized")
-    return tuple(component / norm for component in quaternion)  # type: ignore[return-value]
+    inv = 1.0 / norm
+    return (x * inv, y * inv, z * inv, w * inv)
 
 
 def _pose_components(pose: PoseInput) -> MeshPose:

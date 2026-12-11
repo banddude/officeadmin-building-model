@@ -197,19 +197,32 @@ class BuildingModel:
     @classmethod
     def from_json(cls, payload: str | bytes) -> BuildingModel:
         def unique_pairs(rows):
-            document = {}
-            for key, value in rows:
-                if key in document:
-                    raise ContractError(f"duplicate JSON key {key!r}")
-                document[key] = value
+            document = dict(rows)
+            if len(document) != len(rows):
+                seen = set()
+                for key, _ in rows:
+                    if key in seen:
+                        raise ContractError(f"duplicate JSON key {key!r}")
+                    seen.add(key)
             return document
 
         try:
-            from .physical_routes import _physical_json_float
-            exact_document = json.loads(payload, object_pairs_hook=unique_pairs, parse_float=_physical_json_float)
-            if isinstance(exact_document, dict) and exact_document.get("schema_version") == PHYSICAL_ROUTE_SCHEMA_VERSION:
-                validate_physical_json_numbers(exact_document)
             document = json.loads(payload, object_pairs_hook=unique_pairs)
+            if isinstance(document, dict) and document.get("schema_version") == PHYSICAL_ROUTE_SCHEMA_VERSION:
+                from decimal import Decimal, DecimalException, InvalidOperation, localcontext
+                from .physical_routes import _UNREPRESENTABLE_JSON_NUMBER
+
+                def _parse_exact_float(token: str):
+                    try:
+                        value = Decimal(token)
+                        return value if value.is_finite() else _UNREPRESENTABLE_JSON_NUMBER
+                    except DecimalException:
+                        return _UNREPRESENTABLE_JSON_NUMBER
+
+                with localcontext() as context:
+                    context.traps[InvalidOperation] = True
+                    exact_document = json.loads(payload, parse_float=_parse_exact_float)
+                validate_physical_json_numbers(exact_document)
         except json.JSONDecodeError as exc:
             raise ContractError(f"invalid JSON: {exc}") from exc
         if not isinstance(document, dict):

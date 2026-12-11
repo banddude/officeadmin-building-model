@@ -428,6 +428,13 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.94,
     ),
     SymbolRule(
+        r"^(?!.*\b(?:STARTERS?|DISCONNECTS?|CONTROL\s+CENTER|MCC|PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD)\b)"
+        r".*\bMOTORS?\b",
+        "equipment",
+        "motor",
+        0.94,
+    ),
+    SymbolRule(
         r"^(?!.*\b(?:COMBINATION|STARTERS?|PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD)\b)"
         r".*\b(?:CIRCUIT|MAIN|FEEDER|BRANCH|FUSED|MOLDED\s+CASE)\s+BREAKERS?\b",
         "equipment",

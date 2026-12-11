@@ -6092,6 +6092,83 @@ def _legend_label_blocks(
     )
 
 
+
+_INLINE_LEGEND_JOINERS = frozenset({"-", "/", "\u2013", "\u2014"})
+_INLINE_LEGEND_Y_TOLERANCE_PT = 1.5
+
+
+def _merge_inline_legend_fragments(
+    texts: Sequence[PdfTextObservation],
+) -> tuple[tuple[PdfTextObservation, ...], dict[str, tuple[str, ...]]]:
+    """Rejoin same-baseline legend fragments split around a standalone hyphen or slash.
+
+    CAD PDF exporters frequently emit a single legend description such as
+    ``3-WAY WALL SWITCH`` or ``FLUSH-MOUNTED PANEL`` as three
+    adjacent text callbacks (``3``, ``-``, ``WAY WALL SWITCH``) on the
+    same baseline. Rejoining only adjacent triples anchored by an explicit
+    inline joiner (``-``, ``/``, en/em-dash) recovers the full label without
+    merging across separate legend columns.
+    """
+    by_page: dict[int, list[PdfTextObservation]] = {}
+    for item in texts:
+        by_page.setdefault(item.page, []).append(item)
+
+    merged_all: list[PdfTextObservation] = []
+    source_ids_map: dict[str, tuple[str, ...]] = {}
+
+    for page in sorted(by_page):
+        items = sorted(
+            by_page[page],
+            key=lambda obs: (-round(obs.y_pt, 1), obs.x_pt, obs.element_id),
+        )
+        # Group into same-baseline bands
+        bands: list[list[PdfTextObservation]] = []
+        for obs in items:
+            if bands and abs(bands[-1][0].y_pt - obs.y_pt) <= _INLINE_LEGEND_Y_TOLERANCE_PT:
+                bands[-1].append(obs)
+            else:
+                bands.append([obs])
+
+        for band in bands:
+            band.sort(key=lambda obs: (obs.x_pt, obs.element_id))
+            i = 0
+            while i < len(band):
+                cur = band[i]
+                cur_ids = [cur.element_id]
+                cur_text = cur.text
+                cur_x = cur.x_pt
+                cur_font = float(cur.font_size_pt or 9.0)
+                while i + 2 < len(band):
+                    mid = band[i + 1]
+                    nxt = band[i + 2]
+                    joiner = mid.text.strip()
+                    if joiner not in _INLINE_LEGEND_JOINERS:
+                        break
+                    if not cur_text.strip() or not nxt.text.strip():
+                        break
+                    mid_font = float(mid.font_size_pt or cur_font)
+                    nxt_font = float(nxt.font_size_pt or cur_font)
+                    if abs(mid_font - cur_font) > 2.0 or abs(nxt_font - cur_font) > 2.0:
+                        break
+                    est_right = cur_x + len(cur_text) * cur_font * 0.85
+                    if not (cur_x < mid.x_pt <= est_right + cur_font * 1.5):
+                        break
+                    if not (mid.x_pt < nxt.x_pt <= mid.x_pt + cur_font * 2.5):
+                        break
+                    cur_text = f"{cur_text.rstrip()}{joiner}{nxt.text.lstrip()}"
+                    cur_ids.extend((mid.element_id, nxt.element_id))
+                    i += 2
+                if len(cur_ids) > 1:
+                    merged_obs = replace(cur, text=cur_text)
+                    merged_all.append(merged_obs)
+                    source_ids_map[cur.element_id] = tuple(cur_ids)
+                else:
+                    merged_all.append(cur)
+                i += 1
+
+    return tuple(merged_all), source_ids_map
+
+
 def _legend_row_candidates(
     clusters: Sequence[_VectorCluster],
     texts: Sequence[PdfTextObservation],
@@ -6112,8 +6189,9 @@ def _legend_row_candidates(
             tuple[PdfTextObservation, ...],
         ]
     ] = []
+    merged_texts, fragment_source_ids = _merge_inline_legend_fragments(texts)
     blocks = _legend_label_blocks(
-        [label for label in texts if _is_short_legend_label(label)],
+        [label for label in merged_texts if _is_short_legend_label(label)],
         clusters,
     )
     for block in blocks:
@@ -6216,8 +6294,16 @@ def _legend_row_candidates(
                 orientation=1,
                 horizontal_gap_pt=horizontal_gap,
                 label_source_element_ids=(
-                    tuple(line.element_id for line in block)
-                    if len(block) > 1
+                    expanded_ids
+                    if len(
+                        expanded_ids := tuple(
+                            source_id
+                            for line in block
+                            for source_id in fragment_source_ids.get(
+                                line.element_id, (line.element_id,)
+                            )
+                        )
+                    ) > 1
                     else ()
                 ),
                 label_lines=block if len(block) > 1 else (),

@@ -8115,3 +8115,59 @@ def test_exit_light_legend_labels_classify_as_exit_sign(label):
     from oabm.importers.pdf_electrical.importer import DEFAULT_SYMBOL_RULES
     matches = [r.canonical_type for r in DEFAULT_SYMBOL_RULES if re.search(r.pattern, label, re.I)]
     assert matches == ["exit_sign"]
+
+
+def test_merge_inline_legend_fragments_rejoins_hyphen_and_slash_triples():
+    from oabm.importers.pdf_electrical.importer import _merge_inline_legend_fragments
+
+    texts = (
+        PdfTextObservation(element_id="p1:t1", page=1, text="3", x_pt=100.0, y_pt=200.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t2", page=1, text="-", x_pt=108.0, y_pt=200.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t3", page=1, text="WAY WALL SWITCH", x_pt=113.0, y_pt=200.0, font_size_pt=9.0),
+        # Chained 5-fragment label
+        PdfTextObservation(element_id="p1:t4", page=1, text="SURFACE", x_pt=100.0, y_pt=180.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t5", page=1, text="-", x_pt=142.0, y_pt=180.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t6", page=1, text="MOUNTED", x_pt=147.0, y_pt=180.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t7", page=1, text="/", x_pt=195.0, y_pt=180.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t8", page=1, text="PANEL", x_pt=200.0, y_pt=180.0, font_size_pt=9.0),
+        # Separate far-right column must not merge across a wide gap
+        PdfTextObservation(element_id="p1:t9", page=1, text="COL1", x_pt=100.0, y_pt=160.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t10", page=1, text="-", x_pt=350.0, y_pt=160.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t11", page=1, text="COL2", x_pt=355.0, y_pt=160.0, font_size_pt=9.0),
+    )
+    merged, source_map = _merge_inline_legend_fragments(texts)
+    by_id = {obs.element_id: obs.text for obs in merged}
+    assert by_id["p1:t1"] == "3-WAY WALL SWITCH"
+    assert source_map["p1:t1"] == ("p1:t1", "p1:t2", "p1:t3")
+    assert by_id["p1:t4"] == "SURFACE-MOUNTED/PANEL"
+    assert source_map["p1:t4"] == ("p1:t4", "p1:t5", "p1:t6", "p1:t7", "p1:t8")
+    assert by_id["p1:t9"] == "COL1"
+    assert "p1:t9" not in source_map
+    assert "p1:t11" in by_id
+
+
+def test_legend_row_candidates_classify_inline_hyphen_split_label():
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _legend_row_candidates,
+        _make_vector_cluster,
+    )
+
+    vec = PdfVectorPathObservation(
+        element_id="p1:v1",
+        page=1,
+        points_pt=((80.0, 196.0), (88.0, 196.0), (88.0, 204.0), (80.0, 204.0), (80.0, 196.0)),
+        closed=True,
+    )
+    cluster = _make_vector_cluster((vec,))
+    texts = (
+        PdfTextObservation(element_id="p1:t1", page=1, text="NON", x_pt=100.0, y_pt=200.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t2", page=1, text="-", x_pt=121.0, y_pt=200.0, font_size_pt=9.0),
+        PdfTextObservation(element_id="p1:t3", page=1, text="FUSED DISCONNECT", x_pt=126.0, y_pt=200.0, font_size_pt=9.0),
+    )
+    rows = _legend_row_candidates((cluster,), texts, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)
+    assert len(rows) == 1
+    assert rows[0].label.text == "NON-FUSED DISCONNECT"
+    assert rows[0].classification is not None
+    assert rows[0].classification[:2] == ("device", "disconnect")
+    assert rows[0].label_source_element_ids == ("p1:t1", "p1:t2", "p1:t3")

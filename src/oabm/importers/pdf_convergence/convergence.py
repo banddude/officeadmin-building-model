@@ -1,6 +1,18 @@
 from __future__ import annotations
 
 import copy
+
+def _fast_copy(value):
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is dict:
+        return {k: _fast_copy(v) for k, v in value.items()}
+    if t is list:
+        return [_fast_copy(v) for v in value]
+    if t is tuple:
+        return tuple(_fast_copy(v) for v in value)
+    return copy.deepcopy(value)
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -678,7 +690,7 @@ def _resolve_entity(
             {str(item["code"]) for item in entity_ambiguities}
         )
 
-    attributes = copy.deepcopy(entity.attributes)
+    attributes = _fast_copy(entity.attributes)
     if "pdf_convergence" in attributes:
         raise PdfConvergenceError(
             f"{entity.id} already contains pdf_convergence attributes"
@@ -739,7 +751,7 @@ def _translate_port(
     )
 
     owner_lane = after_owner.attributes["pdf_convergence"]
-    attributes = copy.deepcopy(port.attributes)
+    attributes = _fast_copy(port.attributes)
     if "pdf_convergence" in attributes:
         raise PdfConvergenceError(
             f"{port.id} already contains pdf_convergence attributes"
@@ -878,13 +890,13 @@ def _merged_attributes(
     *,
     convergence: dict[str, Any],
 ) -> dict[str, Any]:
-    result = copy.deepcopy(architecture.attributes)
+    result = _fast_copy(architecture.attributes)
     for key, value in electrical.attributes.items():
         if key in result and result[key] != value:
             raise PdfConvergenceError(
                 f"lane attribute collision at {key!r}; refusing to choose one source silently"
             )
-        result[key] = copy.deepcopy(value)
+        result[key] = _fast_copy(value)
     if "pdf_convergence" in result:
         raise PdfConvergenceError("input model already contains pdf_convergence attributes")
     result["pdf_convergence"] = convergence

@@ -180,7 +180,8 @@ def build_layer_glb(
         detached = capture(model, byte_limit=SOURCE_BYTES)
         detached_config = capture(config, byte_limit=SOURCE_BYTES)
         snapshot = BuildingModel.from_json(detached.to_json(indent=None))
-        bounded_source_json(snapshot.to_json(indent=None))
+        source_json = snapshot.to_json(indent=None)
+        bounded_source_json(source_json)
         config_text = detached_config.to_json(indent=None)
         bounded_source_json(config_text)
         config = LayerSelectionConfig.from_json(config_text)
@@ -227,13 +228,21 @@ def build_layer_glb(
     # coverage intersection (canonical route IDs need not start with route:).
     memberships = {(conductor.id, route_id) for conductor in snapshot.conductors
                    for route_id in conductor.route_ids}
-    groups_by_key = {node["extras"]["group"]: node for node in group_nodes}
+    group_children_by_key = {
+        node["extras"]["group"]: set(node.get("children", ()))
+        for node in group_nodes
+    }
+    group_by_owner = {
+        entity_id: key
+        for key, ids in plan.groups.items()
+        for entity_id in ids
+    }
     for index, node in enumerate(nodes):
         extras = node.get("extras", {})
         owner = extras.get("route_id")
         if (extras.get("canonical_id"), owner) in memberships:
-            expected_group = next(key for key, ids in plan.groups.items() if owner in ids)
-            if index not in groups_by_key[expected_group].get("children", []):
+            expected_group = group_by_owner[owner]
+            if index not in group_children_by_key[expected_group]:
                 raise ValueError("derived conductor geometry must follow its canonical route display group")
     reached: set[int] = set()
     pending = list(document["scenes"][document.get("scene", 0)]["nodes"])
@@ -245,7 +254,6 @@ def build_layer_glb(
         pending.extend(nodes[index].get("children", ()))
     if reached != set(range(len(nodes))):
         raise ValueError("layer display hierarchy has orphan nodes")
-    source_json = snapshot.to_json(indent=None)
     config_json = config.to_json(indent=None)
     serial_options = dict(physical_routes=physical_routes, include_obstacles=include_obstacles,
                           groups={key: sorted(value) for key, value in sorted(plan.groups.items())},

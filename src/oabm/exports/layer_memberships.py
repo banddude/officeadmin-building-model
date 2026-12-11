@@ -28,14 +28,17 @@ def verify_layer_delivery(model, delivery):
 
 def membership_payload(model, delivery):
     snapshot,config,_=verify_layer_delivery(model,delivery)
-    universe=set(_universe(snapshot,include_obstacles=delivery.to_dict()['request']['include_obstacles']))
-    return {'kind':'oabm.named-layer-memberships','version':'1.0.0','selection':delivery.to_dict(),
-        'layers':[{'id':layer.id,'name':layer.name,
+    selection=delivery.to_dict()
+    universe=set(_universe(snapshot,include_obstacles=selection['request']['include_obstacles']))
+    layers=[]
+    for layer in sorted(config.layers,key=lambda layer:layer.id):
+        expanded=expand_layer_members(snapshot,layer.member_ids)
+        layers.append({'id':layer.id,'name':layer.name,
             **{axis:getattr(layer,axis) for axis in ('system','trade','phase') if getattr(layer,axis) is not None},
             'explicit_member_ids':list(layer.member_ids),
-            'drawable_member_ids':sorted(expand_layer_members(snapshot,layer.member_ids)&universe),
-            'out_of_scope_member_ids':sorted(expand_layer_members(snapshot,layer.member_ids)-universe)}
-            for layer in sorted(config.layers,key=lambda layer:layer.id)]}
+            'drawable_member_ids':sorted(expanded&universe),
+            'out_of_scope_member_ids':sorted(expanded-universe)})
+    return {'kind':'oabm.named-layer-memberships','version':'1.0.0','selection':selection,'layers':layers}
 
 
 def verify_membership_payload(model,payload):

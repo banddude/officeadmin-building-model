@@ -90,12 +90,13 @@ def validate_lane_model(model: BuildingModel) -> str:
     before_ids = tuple(entity.id for entity in iter_entities(model))
     document = model.to_dict()
     round_tripped = BuildingModel.from_dict(document)
-    second_round = BuildingModel.from_dict(round_tripped.to_dict())
+    round_tripped_document = round_tripped.to_dict()
+    second_round = BuildingModel.from_dict(round_tripped_document)
     after_ids = tuple(entity.id for entity in iter_entities(round_tripped))
 
     if before_ids != after_ids:
         raise GoldenFixtureError("entity IDs changed during canonical round-trip")
-    if round_tripped.to_dict() != second_round.to_dict():
+    if round_tripped_document != second_round.to_dict():
         raise GoldenFixtureError("canonical dictionary is not idempotent after readback")
 
     first_json = canonical_json(round_tripped)

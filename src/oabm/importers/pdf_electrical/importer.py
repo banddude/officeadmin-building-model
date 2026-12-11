@@ -3057,6 +3057,8 @@ _LIGHTING_SHAPE_CLASS_ROUND_MAX_RADIAL_RANGE = 1.2
 _LIGHTING_TAG_CLUSTER_RADIUS_PT = 42.0
 _LIGHTING_TAG_ASSOCIATION_MARGIN_PT = 6.0
 _LIGHTING_LEGEND_VERTICAL_SPAN_PT = 190.0
+_LIGHTING_LEGEND_MAX_VERTICAL_SPAN_PT = 480.0
+_LIGHTING_LEGEND_MAX_ROW_GAP_PT = 65.0
 _LIGHTING_SCHEDULE_VERTICAL_SPAN_PT = 300.0
 _LIGHTING_ROW_Y_TOLERANCE_PT = 5.0
 _LIGHTING_HEADER_Y_TOLERANCE_PT = 8.0
@@ -7854,7 +7856,13 @@ def _normalize_lighting_tag(value: str) -> str | None:
     return cleaned
 
 
-def _lighting_heading_kind(observation: PdfTextObservation) -> str | None:
+def _lighting_heading_kind(
+    observation: PdfTextObservation,
+    *,
+    allow_rcp_legend: bool = True,
+) -> str | None:
+    if observation.text.strip().endswith("."):
+        return None
     normalized = _normalize_legend_alias(observation.text)
     words = set(normalized.split())
     # A named room qualifies the location, not the drawing discipline. Keep
@@ -7881,13 +7889,52 @@ def _lighting_heading_kind(observation: PdfTextObservation) -> str | None:
             "LUMINAIRES",
         }
     )
-    if not has_lighting_cue:
-        return None
-    if "SCHEDULE" in words:
+    has_rcp_cue = ("REFLECTED" in words and "CEILING" in words) or "RCP" in words
+    if "SCHEDULE" in words and has_lighting_cue:
         return "fixture_schedule"
-    if "LEGEND" in words:
+    if "LEGEND" in words and (has_lighting_cue or (allow_rcp_legend and has_rcp_cue)):
         return "lighting_legend"
     return None
+
+
+def _lighting_legend_vertical_span_pt(
+    heading: PdfTextObservation,
+    *,
+    texts: Sequence[PdfTextObservation],
+    excluded_text_ids: set[str],
+) -> float:
+    """Extend vertical span past the base window while contiguous legend rows continue."""
+    column_rows = sorted(
+        (
+            obs
+            for obs in texts
+            if obs.page == heading.page
+            and obs.element_id != heading.element_id
+            and obs.element_id not in excluded_text_ids
+            and 0.0 < heading.y_pt - obs.y_pt <= _LIGHTING_LEGEND_MAX_VERTICAL_SPAN_PT
+            and -40.0 <= obs.x_pt - heading.x_pt <= _LIGHTING_LEGEND_DESCRIPTION_SPAN_PT
+        ),
+        key=lambda item: -item.y_pt,
+    )
+    cursor_y = heading.y_pt
+    for obs in column_rows:
+        obs_words = set(_normalize_legend_alias(obs.text).split())
+        if _lighting_heading_kind(obs) is not None or obs_words in (
+            {"LEGEND"},
+            {"GENERAL", "NOTES"},
+            {"KEY", "NOTES"},
+        ):
+            break
+        gap = cursor_y - obs.y_pt
+        if gap > _LIGHTING_LEGEND_MAX_ROW_GAP_PT:
+            break
+        if obs.y_pt < cursor_y:
+            cursor_y = obs.y_pt
+    contiguous_span = heading.y_pt - cursor_y + 10.0
+    return min(
+        _LIGHTING_LEGEND_MAX_VERTICAL_SPAN_PT,
+        max(_LIGHTING_LEGEND_VERTICAL_SPAN_PT, contiguous_span),
+    )
 
 
 def _lighting_schedule_header_key(value: str) -> str | None:
@@ -8474,20 +8521,32 @@ def _detect_lighting_legend_entries(
         ),
         key=lambda item: (item.page, -item.y_pt, item.x_pt, item.element_id),
     )
-    claimed_text_ids = {heading.element_id for heading in headings}
+    # Keep mixed RCP legend headings available to the general
+    # symbol legend matcher so pictorial rows (e.g., exit signs, untagged
+    # fixtures) are still recognized alongside tagged lighting rows.
+    claimed_text_ids = {
+        heading.element_id
+        for heading in headings
+        if _lighting_heading_kind(heading, allow_rcp_legend=False) == "lighting_legend"
+    }
     prototype_keys: set[tuple[int, str]] = set()
     unresolved: list[dict[str, Any]] = []
     region_metadata: list[dict[str, Any]] = []
     entries_by_page: dict[int, list[_LightingLegendEntry]] = {}
 
     for heading in headings:
+        vertical_span_pt = _lighting_legend_vertical_span_pt(
+            heading,
+            texts=texts,
+            excluded_text_ids=excluded_text_ids,
+        )
         band_labels = [
             observation
             for observation in texts
             if observation.page == heading.page
             and observation.element_id not in excluded_text_ids
             and observation.element_id != heading.element_id
-            and 0.0 < heading.y_pt - observation.y_pt <= _LIGHTING_LEGEND_VERTICAL_SPAN_PT
+            and 0.0 < heading.y_pt - observation.y_pt <= vertical_span_pt
             and _normalize_lighting_tag(observation.text) is not None
         ]
         # Legend rows are read as table structure, not as raw distance from

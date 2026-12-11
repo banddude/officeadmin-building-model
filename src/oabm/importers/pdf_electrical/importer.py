@@ -408,6 +408,25 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     ),
     SymbolRule(r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\b", "equipment", "switchboard", 0.97),
     SymbolRule(r"\b(?:XFMR|TRANSFORMER)\b", "equipment", "transformer", 0.97),
+    SymbolRule(
+        r"\b(?:AUTOMATIC|MANUAL)?\s*TRANSFER\s+SWITCH(?:ES)?\b",
+        "equipment",
+        "transfer_switch",
+        0.96,
+    ),
+    SymbolRule(
+        r"^(?!.*\b(?:PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD|TRANSFER\s+SWITCH)\b)"
+        r".*\bGENERATORS?\b",
+        "equipment",
+        "generator",
+        0.96,
+    ),
+    SymbolRule(
+        r"\b(?:(?:MOTOR|EQUIPMENT|MAGNETIC)\s+|COMBINATION(?:\s+BREAKER\s*/\s*|\s+))STARTERS?\b",
+        "equipment",
+        "motor_starter",
+        0.94,
+    ),
     SymbolRule(r"\b(?:EVSE|CHARGER)[A-Z0-9]*\b", "device", "evse", 0.98),
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b).*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",

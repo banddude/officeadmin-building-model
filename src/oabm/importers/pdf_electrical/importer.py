@@ -8851,6 +8851,14 @@ def _recognize_lighting(
             )
         return category_geometry_cache[cache_key]
 
+    field_clusters_by_page: dict[int, list[_VectorCluster]] = {}
+    for cluster in field_clusters:
+        field_clusters_by_page.setdefault(cluster.page, []).append(cluster)
+    fixture_entry_by_page_tag: dict[tuple[int, str], _LightingLegendEntry] = {}
+    for page_key, page_entries in fixture_entries_by_page.items():
+        for entry in page_entries:
+            fixture_entry_by_page_tag.setdefault((page_key, entry.tag), entry)
+
     tag_leader_evidence: dict[tuple[str, str], dict[str, Any]] = {}
     assignments: dict[tuple[int, str], list[tuple[PdfTextObservation, str]]] = {}
     ambiguous_cluster_keys: set[tuple[int, str]] = set()
@@ -8864,8 +8872,8 @@ def _recognize_lighting(
             continue
         nearby = [
             cluster
-            for cluster in field_clusters
-            if cluster.page == observation.page
+            for cluster in field_clusters_by_page.get(observation.page, ())
+            if True
             and _distance_pt(
                 cluster.center_pt[0],
                 cluster.center_pt[1],
@@ -8883,7 +8891,7 @@ def _recognize_lighting(
                 for geometry_key, evidence in leader_info.items():
                     tag_leader_evidence[(observation.element_id, geometry_key)] = evidence
         if (observation.page, tag) in category_bindings and not leader_hits:
-            expected_entry = next(entry for entry in fixture_entries_by_page[observation.page] if entry.tag == tag)
+            expected_entry = fixture_entry_by_page_tag[(observation.page, tag)]
             supported = [cluster for cluster in nearby if category_evidence_for(cluster, expected_entry)[0]]
             if supported:
                 nearby = supported
@@ -13941,6 +13949,9 @@ class ElectricalPdfImporter:
             ports_by_id = {
                 port.id: port for port in ports_by_owner_role.values()
             }
+            entities_by_id = {
+                entity.id: entity for entity in (*equipment, *devices)
+            }
             for bucket in circuit_evidence.values():
                 source_port = ports_by_id.get(bucket["source_port_id"])
                 if source_port is None:
@@ -14048,14 +14059,7 @@ class ElectricalPdfImporter:
                     candidate["candidate_circuit_number"] = str(
                         bucket["circuit_number"]
                     )
-                source_entity = next(
-                    (
-                        entity
-                        for entity in (*equipment, *devices)
-                        if entity.id == source_port.owner_id
-                    ),
-                    None,
-                )
+                source_entity = entities_by_id.get(source_port.owner_id)
                 if source_entity is not None and source_entity.name:
                     candidate["candidate_panel_tag"] = source_entity.name
                 circuit_review_candidates.append(candidate)

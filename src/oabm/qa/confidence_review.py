@@ -881,11 +881,13 @@ def _warning_items(
     to, so the item stays self-verifying under the portable binding rule.
     """
 
-    records_by_entity: dict[str, tuple[Provenance, ...]] = {
-        entity.id: entity.provenance
-        for collection in collections.values()
-        for entity in collection
-    }
+    records_by_entity: dict[str, tuple[Provenance, ...]] = {}
+    entity_kinds_by_id: dict[str, set[str]] = {}
+    for name, collection in collections.items():
+        for entity in collection:
+            records_by_entity[entity.id] = entity.provenance
+            entity_kinds_by_id.setdefault(entity.id, set()).add(name)
+    evidence_index_cache: dict[str, dict[tuple[str, str, int | None, str], Provenance]] = {}
     items: list[ReviewItem] = []
     seen: set[tuple[str, str, tuple[str, ...]]] = set()
     for warning in warnings:
@@ -896,30 +898,40 @@ def _warning_items(
         seen.add(key)
         named_kinds = sorted({
             name
-            for name in sorted(collections)
-            for entity in collections[name]
-            if entity.id in source_ids
+            for entity_id in source_ids
+            for name in entity_kinds_by_id.get(entity_id, ())
         })
         kind = named_kinds[0] if len(named_kinds) == 1 else (
             "mixed" if named_kinds else "model"
         )
         attached: dict[str, dict[str, Any]] = {}
-        bound_records: list[dict[str,Any]] = []
+        bound_records: list[dict[str, Any]] = []
         for entity_id in source_ids:
-            for entry in crops_by_entity.get(entity_id, ()):
+            entries = crops_by_entity.get(entity_id, ())
+            if not entries:
+                continue
+            record_index = evidence_index_cache.get(entity_id)
+            if record_index is None:
+                record_index = {}
+                for rec in records_by_entity.get(entity_id, ()):
+                    rec_key = (
+                        rec.source_kind,
+                        rec.source_id,
+                        rec.page,
+                        fingerprint_provenance(rec, entity_id=entity_id),
+                    )
+                    record_index.setdefault(rec_key, rec)
+                evidence_index_cache[entity_id] = record_index
+            for entry in entries:
                 attached[entry["ref_id"]] = entry
-                record = next(
-                    (
-                        record for record in records_by_entity.get(entity_id, ())
-                        if record.source_kind == entry["source_kind"]
-                        and record.source_id == entry["source_id"]
-                        and record.page == entry.get("page")
-                        and fingerprint_provenance(record,entity_id=entity_id)==entry["fingerprint"]
-                    ),
-                    None,
-                )
+                record = record_index.get((
+                    entry["source_kind"],
+                    entry["source_id"],
+                    entry.get("page"),
+                    entry["fingerprint"],
+                ))
                 if record is not None:
-                    bound_records.extend(_provenance_payload((record,),entity_id))
+                    bound_records.extend(_provenance_payload((record,), entity_id))
         provenance = tuple(bound_records)
         items.append(ReviewItem(
             item_id=_warning_item_id(warning),
@@ -968,22 +980,35 @@ def _panel_schedule_crosscheck_items(
         for entity in collection
     }
 
+    evidence_index_cache: dict[str, dict[tuple[str, str, int | None, str], Provenance]] = {}
+
     def _bind_evidence(entity_ids: tuple[str, ...]) -> tuple[tuple[dict[str, Any], ...], tuple[dict[str, Any], ...]]:
         attached: dict[str, dict[str, Any]] = {}
         bound_records: list[dict[str, Any]] = []
         for entity_id in entity_ids:
-            for entry in crops_by_entity.get(entity_id, ()):
+            entries = crops_by_entity.get(entity_id, ())
+            if not entries:
+                continue
+            record_index = evidence_index_cache.get(entity_id)
+            if record_index is None:
+                record_index = {}
+                for rec in records_by_entity.get(entity_id, ()):
+                    rec_key = (
+                        rec.source_kind,
+                        rec.source_id,
+                        rec.page,
+                        fingerprint_provenance(rec, entity_id=entity_id),
+                    )
+                    record_index.setdefault(rec_key, rec)
+                evidence_index_cache[entity_id] = record_index
+            for entry in entries:
                 attached[entry["ref_id"]] = entry
-                record = next(
-                    (
-                        rec for rec in records_by_entity.get(entity_id, ())
-                        if rec.source_kind == entry["source_kind"]
-                        and rec.source_id == entry["source_id"]
-                        and rec.page == entry.get("page")
-                        and fingerprint_provenance(rec, entity_id=entity_id) == entry["fingerprint"]
-                    ),
-                    None,
-                )
+                record = record_index.get((
+                    entry["source_kind"],
+                    entry["source_id"],
+                    entry.get("page"),
+                    entry["fingerprint"],
+                ))
                 if record is not None:
                     bound_records.extend(_provenance_payload((record,), entity_id))
         return (

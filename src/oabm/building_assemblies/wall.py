@@ -48,6 +48,19 @@ from .catalog import (
     WallPreset,
 )
 
+_PUBLISHED_CATALOGS = (LEGACY_PRESET_CATALOG, DEFAULT_PRESET_CATALOG)
+_BUILTIN_SOURCE_IDS = frozenset(
+    definition.source_id
+    for published_catalog in _PUBLISHED_CATALOGS
+    for published_preset in published_catalog.wall_presets
+    for definition in published_preset.parameters
+    if definition.source_id is not None
+)
+_BUILTIN_SOURCES = {
+    row.source_id: row
+    for published_catalog in _PUBLISHED_CATALOGS
+    for row in published_catalog.sources
+}
 _TOLERANCE_M = 1e-9
 _MAX_OPENINGS = 256
 _CANONICAL_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
@@ -225,26 +238,17 @@ def resolve_wall_preset(
         preset = catalog.wall_preset(request.preset_id)
     except ContractError as exc:
         raise WallPresetError(str(exc)) from exc
-    published_catalogs = (LEGACY_PRESET_CATALOG, DEFAULT_PRESET_CATALOG)
-    builtin_source_ids = {
-        definition.source_id
-        for published_catalog in published_catalogs
-        for published_preset in published_catalog.wall_presets
-        for definition in published_preset.parameters
-        if definition.source_id is not None
-    }
-    builtin_sources = {
-        row.source_id: row for published_catalog in published_catalogs
-        for row in published_catalog.sources
-    }
-    for source_id in {row.source_id for row in preset.parameters if row.source_id is not None} & builtin_source_ids:
-        selected_source = next((row for row in catalog.sources if row.source_id == source_id), None)
-        if selected_source != builtin_sources[source_id]:
+    catalog_sources_by_id = {}
+    for row in catalog.sources:
+        catalog_sources_by_id.setdefault(row.source_id, row)
+    for source_id in {row.source_id for row in preset.parameters if row.source_id is not None} & _BUILTIN_SOURCE_IDS:
+        selected_source = catalog_sources_by_id.get(source_id)
+        if selected_source != _BUILTIN_SOURCES[source_id]:
             raise WallPresetError(
                 f"published wall catalog source ID {source_id!r} is reserved; "
                 "changed source content requires a new source_id"
             )
-    for published_catalog in published_catalogs:
+    for published_catalog in _PUBLISHED_CATALOGS:
         if (catalog.catalog_id != published_catalog.catalog_id or
                 catalog.catalog_revision != published_catalog.catalog_revision):
             continue

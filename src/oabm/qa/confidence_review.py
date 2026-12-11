@@ -44,6 +44,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, fields, is_dataclass
+from functools import lru_cache
 from typing import Any, Iterable, Mapping, Sequence, get_args, get_origin, get_type_hints
 
 from oabm.assembly_compat import require_no_populated_building_assemblies
@@ -688,6 +689,11 @@ class ConfidenceReviewManifest:
         )
 
 
+@lru_cache(maxsize=32)
+def _cached_model_hints(cls: type) -> dict[str, Any]:
+    return get_type_hints(cls)
+
+
 def _entity_collections(model: BuildingModel) -> dict[str, tuple[Entity, ...]]:
     """Every current entity collection, discovered from the model's own type.
 
@@ -700,7 +706,7 @@ def _entity_collections(model: BuildingModel) -> dict[str, tuple[Entity, ...]]:
 
     if not is_dataclass(model):
         raise TypeError("model must be a BuildingModel dataclass")
-    hints = get_type_hints(type(model))
+    hints = _cached_model_hints(type(model))
     result: dict[str, tuple[Entity, ...]] = {}
     for field_info in fields(model):
         if field_info.name in {"building_assemblies", "assembly_components"} and not (model.building_assemblies or model.assembly_components):

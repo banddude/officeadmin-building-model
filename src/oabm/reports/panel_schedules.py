@@ -19,7 +19,8 @@ from oabm.model.physical_routes import PhysicalRoute, _physical_json_float, vali
 REPORT_VERSION = "1.0.0"
 PANEL_TYPES = frozenset({"panelboard"})
 BINDING_ALGORITHM = "canonical-entity-order-and-scope-sets-v1"
-ENTITY_TYPES = {name: get_args(tp)[0] for name, tp in get_type_hints(BuildingModel).items()
+_BUILDING_MODEL_HINTS = get_type_hints(BuildingModel)
+ENTITY_TYPES = {name: get_args(tp)[0] for name, tp in _BUILDING_MODEL_HINTS.items()
                 if get_origin(tp) is tuple and get_args(tp) and isinstance(get_args(tp)[0], type)
                 and issubclass(get_args(tp)[0], Entity)}
 # Collection membership is shared by both canonical route variants. Decode
@@ -124,7 +125,7 @@ class ModelSourceContext:
             if not isinstance(record.attributes,dict):raise ContractError('source provenance attributes must be objects')
             for path in record.scope_paths or ():
                 root,*rest=path.split('.')
-                if root not in get_type_hints(BuildingModel):raise ContractError('unknown model-owner evidence scope')
+                if root not in _BUILDING_MODEL_HINTS:raise ContractError('unknown model-owner evidence scope')
                 if rest and (root in ENTITY_TYPES or root=='provenance' or not _scope_exists(self,path)):
                     raise ContractError('unknown model-owner evidence scope')
         data=_portable(self);data.pop('content_fingerprint')

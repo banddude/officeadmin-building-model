@@ -13,6 +13,7 @@ import json
 import math
 from fractions import Fraction
 from dataclasses import asdict, dataclass, fields, replace
+from functools import lru_cache
 from typing import Callable, Iterable, Mapping, get_args, get_origin, get_type_hints
 
 from oabm.model import (
@@ -1030,17 +1031,23 @@ _CLASSIFIED_COLLECTIONS = _ARCHITECTURAL | SITE_FIELDS | frozenset({
     "structural_members", "fitting_selections", "fitting_interfaces", "fitting_selection_outcomes",
 })
 
-def _canonical_entity_collections(model: BuildingModel) -> dict[str, tuple[Entity, ...]]:
-    """Anchor coverage to the actual model type, never a quantities-only list."""
-    hints = get_type_hints(type(model))
-    result = {}
-    for field in fields(model):
+@lru_cache(maxsize=32)
+def _canonical_entity_collection_names(model_type: type) -> tuple[str, ...]:
+    hints = get_type_hints(model_type)
+    names = []
+    for field in fields(model_type):
         hint = hints[field.name]
         arguments = get_args(hint)
         if get_origin(hint) is tuple and arguments and (
             field.name == "routes" or (isinstance(arguments[0], type) and issubclass(arguments[0], Entity))
         ):
-            result[field.name] = getattr(model, field.name)
+            names.append(field.name)
+    return tuple(names)
+
+
+def _canonical_entity_collections(model: BuildingModel) -> dict[str, tuple[Entity, ...]]:
+    """Anchor coverage to the actual model type, never a quantities-only list."""
+    result = {name: getattr(model, name) for name in _canonical_entity_collection_names(type(model))}
     unknown = set(result) - _CLASSIFIED_COLLECTIONS
     if unknown:
         raise QuantityError(f"Unclassified canonical entity collections: {sorted(unknown)}")

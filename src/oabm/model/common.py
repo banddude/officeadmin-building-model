@@ -36,6 +36,7 @@ ASSEMBLY_SCHEMA_VERSIONS = ASSEMBLY_SCHEMA_VERSIONS | {SITE_SCHEMA_VERSION}
 SUPPORTED_SCHEMA_VERSIONS = SUPPORTED_SCHEMA_VERSIONS | {SITE_SCHEMA_VERSION}
 ID_NAMESPACE = uuid.UUID("7ec97126-df4d-5bf7-b1b8-6c1f0b1265de")
 _ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
+_VALID_SCOPE_PATHS_CACHE: set[tuple[str, ...]] = set()
 _SCOPE_PATH_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 _EPS = 1e-9
 
@@ -57,6 +58,13 @@ class UnsupportedSchemaVersion(ContractError):
 
 
 def _finite(value: float, label: str) -> float:
+    value_type = type(value)
+    if value_type is float:
+        if math.isfinite(value):
+            return value
+        raise ContractError(f"{label} must be finite")
+    if value_type is int:
+        return float(value)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ContractError(f"{label} must be a number")
     value = float(value)
@@ -86,8 +94,48 @@ def _validate_id(value: str, label: str = "id") -> None:
         )
 
 
+_JSON_PRIMITIVE_TYPES = (str, bool, int)
+
+
 def _validate_json_value(value: Any, path: str = "attributes") -> None:
-    if value is None or isinstance(value, (str, bool, int)):
+    if value is None:
+        return
+    value_type = type(value)
+    if value_type is str or value_type is int or value_type is bool:
+        return
+    if value_type is float:
+        if math.isfinite(value):
+            return
+        raise ContractError(f"{path} must be finite")
+    if value_type is dict:
+        for key, item in value.items():
+            if type(key) is not str and not isinstance(key, str):
+                raise ContractError(f"{path} keys must be strings")
+            if item is None:
+                continue
+            item_type = type(item)
+            if item_type is str or item_type is int or item_type is bool:
+                continue
+            if item_type is float:
+                if math.isfinite(item):
+                    continue
+                raise ContractError(f"{path}.{key} must be finite")
+            _validate_json_value(item, f"{path}.{key}")
+        return
+    if value_type is list:
+        for index, item in enumerate(value):
+            if item is None:
+                continue
+            item_type = type(item)
+            if item_type is str or item_type is int or item_type is bool:
+                continue
+            if item_type is float:
+                if math.isfinite(item):
+                    continue
+                raise ContractError(f"{path}[{index}] must be finite")
+            _validate_json_value(item, f"{path}[{index}]")
+        return
+    if isinstance(value, _JSON_PRIMITIVE_TYPES):
         return
     if isinstance(value, float):
         _finite(value, path)
@@ -299,19 +347,23 @@ class Provenance:
                 f"{sorted(DERIVATION_CLASSES)!r}, got {self.derivation!r}"
             )
         if self.scope_paths is not None:
-            if (
-                not isinstance(self.scope_paths, tuple)
-                or not self.scope_paths
-                or any(
-                    not isinstance(path, str)
-                    or _SCOPE_PATH_RE.fullmatch(path) is None
-                    for path in self.scope_paths
-                )
-                or len(set(self.scope_paths)) != len(self.scope_paths)
-            ):
-                raise ContractError(
-                    "Provenance.scope_paths must be a nonempty tuple of unique field paths"
-                )
+            scope_paths = self.scope_paths
+            if type(scope_paths) is not tuple or scope_paths not in _VALID_SCOPE_PATHS_CACHE:
+                if (
+                    not isinstance(scope_paths, tuple)
+                    or not scope_paths
+                    or any(
+                        not isinstance(path, str)
+                        or _SCOPE_PATH_RE.fullmatch(path) is None
+                        for path in scope_paths
+                    )
+                    or len(set(scope_paths)) != len(scope_paths)
+                ):
+                    raise ContractError(
+                        "Provenance.scope_paths must be a nonempty tuple of unique field paths"
+                    )
+                if type(scope_paths) is tuple and len(_VALID_SCOPE_PATHS_CACHE) < 4096:
+                    _VALID_SCOPE_PATHS_CACHE.add(scope_paths)
         if self.page is not None:
             if isinstance(self.page, bool) or not isinstance(self.page, int) or self.page < 1:
                 raise ContractError("Provenance.page is a 1-based integer")

@@ -625,3 +625,142 @@ def test_floor_note_with_a_qualifier_is_not_a_second_level_name(tmp_path: Path) 
     [level] = model.levels
     assert level.name == "Second Floor"
     assert _entities_on(model, level.id) == (1, 4)
+
+
+def test_t_junction_right_title_block_strip_and_nested_stamp_excluded_from_wall_evidence() -> None:
+    """Right-side T-junction title-block strips never leak into wall evidence."""
+
+    from oabm.importers.pdf_architecture.importer import (
+        _title_block_exclusion,
+        import_observations,
+        region_wall_evidence,
+    )
+    from oabm.importers.pdf_architecture.types import (
+        PdfDocumentObservation,
+        PdfLineObservation,
+        PdfPageObservation,
+        PdfRectObservation,
+        PdfTextObservation,
+    )
+
+    lines: list[PdfLineObservation] = []
+
+    def add_line(x0: float, y0: float, x1: float, y1: float) -> None:
+        lines.append(
+            PdfLineObservation(
+                element_id=f"line:{len(lines) + 1}",
+                start_pt=(x0, y0),
+                end_pt=(x1, y1),
+                line_width_pt=1.0,
+            )
+        )
+
+    # Full sheet border (36"x24" ANSI D) with T-junction right-side title strip
+    add_line(72.0, 72.0, 2520.0, 72.0)
+    add_line(2520.0, 72.0, 2520.0, 1656.0)
+    add_line(2520.0, 1656.0, 72.0, 1656.0)
+    add_line(72.0, 1656.0, 72.0, 72.0)
+    # Double-line title-block divider (4.5 pt apart = 6" at 1/8"=1'-0") + row dividers
+    add_line(2232.0, 72.0, 2232.0, 1656.0)
+    add_line(2236.5, 72.0, 2236.5, 1656.0)
+    for y in (200.0, 204.5, 400.0, 600.0):
+        add_line(2232.0, y, 2520.0, y)
+
+    # Decorative nested stamp rectangle inside title block with no text inside
+    rects = (
+        PdfRectObservation(element_id="tb:stamp:outer", bbox_pt=(2260.0, 900.0, 2480.0, 1100.0)),
+        PdfRectObservation(element_id="tb:stamp:inner", bbox_pt=(2264.5, 904.5, 2475.5, 1095.5)),
+    )
+
+    # Real paired-face floor plan enclosure + door-gapped interior partition
+    for a, b in (
+        ((400.0, 400.0), (760.0, 400.0)),
+        ((404.5, 404.5), (755.5, 404.5)),
+        ((760.0, 400.0), (760.0, 670.0)),
+        ((755.5, 404.5), (755.5, 665.5)),
+        ((760.0, 670.0), (400.0, 670.0)),
+        ((755.5, 665.5), (404.5, 665.5)),
+        ((400.0, 670.0), (400.0, 400.0)),
+        ((404.5, 665.5), (404.5, 404.5)),
+        ((580.0, 404.5), (580.0, 500.0)),
+        ((584.5, 404.5), (584.5, 500.0)),
+        ((580.0, 527.0), (580.0, 665.5)),
+        ((584.5, 527.0), (584.5, 665.5)),
+    ):
+        add_line(a[0], a[1], b[0], b[1])
+
+    texts = (
+        PdfTextObservation(element_id="t1", text="FLOOR PLAN", bbox_pt=(500.0, 350.0, 620.0, 368.0)),
+        PdfTextObservation(element_id="t2", text="SCALE: 1/8\" = 1\u2019-0\"", bbox_pt=(2250.0, 120.0, 2450.0, 134.0)),
+        PdfTextObservation(element_id="t3", text="SHEET: A-105", bbox_pt=(2250.0, 150.0, 2400.0, 164.0)),
+        PdfTextObservation(element_id="t4", text="PROJECT: SUITE BUILD-OUT", bbox_pt=(2250.0, 250.0, 2490.0, 264.0)),
+    )
+    page = PdfPageObservation(
+        page_number=1,
+        width_pt=2592.0,
+        height_pt=1728.0,
+        lines=tuple(lines),
+        rects=rects,
+        texts=texts,
+    )
+
+    boxes, excluded_ids = _title_block_exclusion(page)
+    assert boxes == ((2232.0, 72.0, 2520.0, 1656.0),)
+    assert len(excluded_ids) >= 6
+
+    mpp = 0.3048 / 9.0
+    kind, evidence = region_wall_evidence(page, (0.0, 0.0, 2592.0, 1728.0), mpp)
+    assert kind == "paired_wall_faces"
+    assert len(evidence) == 6
+    assert all(item.start_pt[0] < 1000.0 and item.end_pt[0] < 1000.0 for item in evidence)
+
+    model = import_observations(
+        PdfDocumentObservation(source_id="syn-t-junction-tb", content_sha256="0" * 64, pages=(page,))
+    )
+    assert len(model.walls) == 6
+
+
+def test_t_junction_bottom_title_block_strip_excluded_and_unmarked_divider_kept() -> None:
+    """Bottom T-junction title strips are excluded; unmarked dividers are not."""
+
+    from oabm.importers.pdf_architecture.importer import _title_block_exclusion
+    from oabm.importers.pdf_architecture.types import (
+        PdfLineObservation,
+        PdfPageObservation,
+        PdfTextObservation,
+    )
+
+    border = (
+        PdfLineObservation(element_id="b1", start_pt=(72.0, 72.0), end_pt=(2520.0, 72.0)),
+        PdfLineObservation(element_id="b2", start_pt=(2520.0, 72.0), end_pt=(2520.0, 1656.0)),
+        PdfLineObservation(element_id="b3", start_pt=(2520.0, 1656.0), end_pt=(72.0, 1656.0)),
+        PdfLineObservation(element_id="b4", start_pt=(72.0, 1656.0), end_pt=(72.0, 72.0)),
+        PdfLineObservation(element_id="d1", start_pt=(72.0, 260.0), end_pt=(2520.0, 260.0)),
+        PdfLineObservation(element_id="d2", start_pt=(72.0, 264.5), end_pt=(2520.0, 264.5)),
+    )
+    marked = PdfPageObservation(
+        page_number=1,
+        width_pt=2592.0,
+        height_pt=1728.0,
+        lines=border,
+        rects=(),
+        texts=(
+            PdfTextObservation(element_id="t1", text="SHEET: A-101", bbox_pt=(200.0, 120.0, 340.0, 134.0)),
+            PdfTextObservation(element_id="t2", text="PROJECT: SUITE BUILD-OUT", bbox_pt=(500.0, 120.0, 680.0, 134.0)),
+        ),
+    )
+    boxes, excluded_ids = _title_block_exclusion(marked)
+    assert boxes == ((72.0, 72.0, 2520.0, 264.5),)
+    assert {"d1", "d2"} <= excluded_ids
+
+    unmarked = PdfPageObservation(
+        page_number=1,
+        width_pt=2592.0,
+        height_pt=1728.0,
+        lines=border,
+        rects=(),
+        texts=(
+            PdfTextObservation(element_id="t1", text="FLOOR PLAN", bbox_pt=(500.0, 800.0, 640.0, 818.0)),
+        ),
+    )
+    assert _title_block_exclusion(unmarked) == ((), set())

@@ -455,25 +455,35 @@ def _rotation_from_local_z(axis: tuple[float, float, float], length: float) -> Q
 
 
 def _transform(vertex: Vertex3, pose: MeshPose) -> Vertex3:
-    rotated=_rotate_normalized_vector(vertex,pose.rotation_xyzw)
-    result=tuple(pose.position_m[index]+rotated[index] for index in range(3))
-    for component in result:
-        _ensure_finite(component, "posed mesh coordinate")
-    return result  # type: ignore[return-value]
+    rx, ry, rz = _rotate_normalized_vector(vertex, pose.rotation_xyzw)
+    px, py, pz = pose.position_m
+    tx, ty, tz = px + rx, py + ry, pz + rz
+    if not (math.isfinite(tx) and math.isfinite(ty) and math.isfinite(tz)):
+        _ensure_finite(tx, "posed mesh coordinate")
+        _ensure_finite(ty, "posed mesh coordinate")
+        _ensure_finite(tz, "posed mesh coordinate")
+    return (tx, ty, tz)
 
 
 def _rotate_normalized_vector(vector: Vertex3, rotation: QuaternionXYWZ) -> Vertex3:
-    x,y,z=vector
-    qx,qy,qz,qw=rotation
+    x, y, z = vector
+    qx, qy, qz, qw = rotation
     tx = 2.0 * (qy * z - qz * y)
     ty = 2.0 * (qz * x - qx * z)
     tz = 2.0 * (qx * y - qy * x)
-    result=(x+qw*tx+qy*tz-qz*ty,
-            y+qw*ty+qz*tx-qx*tz,
-            z+qw*tz+qx*ty-qy*tx)
-    for component in result:
-        _ensure_finite(component,"rotated vector component")
-    return result
+    rx = x + qw * tx + qy * tz - qz * ty
+    ry = y + qw * ty + qz * tx - qx * tz
+    rz = z + qw * tz + qx * ty - qy * tx
+    if not (math.isfinite(rx) and math.isfinite(ry) and math.isfinite(rz)):
+        _ensure_finite(rx, "rotated vector component")
+        _ensure_finite(ry, "rotated vector component")
+        _ensure_finite(rz, "rotated vector component")
+    return (rx, ry, rz)
+
+
+def normalize_quaternion_xyzw(rotation: object) -> QuaternionXYWZ:
+    """Validate and normalize a quaternion once for batch vector rotations."""
+    return _quaternion_xyzw(rotation, "rotation")
 
 
 def _cylinder_world_bounds(

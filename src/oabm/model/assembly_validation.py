@@ -430,18 +430,50 @@ def _transform_local(point, pose) -> tuple[float,float,float]:
     return (pose.position.x+rotated[0],pose.position.y+rotated[1],pose.position.z+rotated[2])
 
 
+def _normalize_pose_rotation(pose) -> tuple[float, float, float, float]:
+    from ..assembly_geometry import GeometryInputError, normalize_quaternion_xyzw
+    try:
+        return normalize_quaternion_xyzw(pose.rotation)
+    except GeometryInputError as exc:
+        raise ContractError(f"invalid rotation for assembly geometry: {exc}") from exc
+
+
+def _transform_local_batch(
+    points: tuple[tuple[float, float, float], ...], pose
+) -> tuple[tuple[float, float, float], ...]:
+    qx, qy, qz, qw = _normalize_pose_rotation(pose)
+    px, py, pz = pose.position.x, pose.position.y, pose.position.z
+    out: list[tuple[float, float, float]] = []
+    for x, y, z in points:
+        tx = 2.0 * (qy * z - qz * y)
+        ty = 2.0 * (qz * x - qx * z)
+        tz = 2.0 * (qx * y - qy * x)
+        rx = x + qw * tx + qy * tz - qz * ty
+        ry = y + qw * ty + qz * tx - qx * tz
+        rz = z + qw * tz + qx * ty - qy * tx
+        if not (math.isfinite(rx) and math.isfinite(ry) and math.isfinite(rz)):
+            raise ContractError("invalid rotation for assembly geometry: rotated vector component must be finite")
+        out.append((px + rx, py + ry, pz + rz))
+    return tuple(out)
+
+
 def component_world_points(component: AssemblyComponent) -> tuple[tuple[float,float,float],...]:
     """Finite vertex/extremum set used for bounded host checks and conservative overlap."""
     geometry=component.geometry
     if isinstance(geometry,Box3D):
         sx,sy,sz=geometry.size.x/2,geometry.size.y/2,geometry.size.z/2
-        return tuple(_transform_local((x,y,z),geometry.pose)
-                     for x in (-sx,sx) for y in (-sy,sy) for z in (-sz,sz))
+        return _transform_local_batch(
+            tuple((x, y, z) for x in (-sx, sx) for y in (-sy, sy) for z in (-sz, sz)),
+            geometry.pose,
+        )
     if isinstance(geometry,ProfileExtrusion):
         outline=(geometry.profile.outline_xy_m() if isinstance(geometry.profile,Profile2D)
                  else tuple((p.x,p.y) for p in geometry.profile.points_m))
-        return tuple(_transform_local((x,y,z),geometry.pose)
-                     for x,y in outline for z in (0.0,geometry.length_m))
+        length_m = geometry.length_m
+        return _transform_local_batch(
+            tuple((x, y, z) for x, y in outline for z in (0.0, length_m)),
+            geometry.pose,
+        )
     if isinstance(geometry,PanelGeometry):
         n=(geometry.normal.x,geometry.normal.y,geometry.normal.z); half=geometry.thickness_m/2
         return tuple((p.x+sign*n[0]*half,p.y+sign*n[1]*half,p.z+sign*n[2]*half)

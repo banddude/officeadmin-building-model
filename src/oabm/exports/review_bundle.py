@@ -606,7 +606,23 @@ def build_review_bundle(
     return ReviewBundle(document)
 
 
+_BUNDLE_PRIMITIVES = frozenset((str, int, float, bool, type(None)))
+
+
 def _freeze(value: Any) -> Any:
+    vtype = type(value)
+    if vtype in _BUNDLE_PRIMITIVES:
+        return value
+    if vtype is dict:
+        return MappingProxyType({
+            key: item if type(item) in _BUNDLE_PRIMITIVES else _freeze(item)
+            for key, item in value.items()
+        })
+    if vtype is list:
+        return tuple(
+            item if type(item) in _BUNDLE_PRIMITIVES else _freeze(item)
+            for item in value
+        )
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze(item) for key, item in value.items()})
     if isinstance(value, list):
@@ -615,9 +631,22 @@ def _freeze(value: Any) -> Any:
 
 
 def _detach(value: Any) -> Any:
+    vtype = type(value)
+    if vtype in _BUNDLE_PRIMITIVES:
+        return value
+    if vtype is MappingProxyType or vtype is dict:
+        return {
+            key: item if type(item) in _BUNDLE_PRIMITIVES else _detach(item)
+            for key, item in value.items()
+        }
+    if vtype is tuple or vtype is list:
+        return [
+            item if type(item) in _BUNDLE_PRIMITIVES else _detach(item)
+            for item in value
+        ]
     if isinstance(value, Mapping):
         return {key: _detach(item) for key, item in value.items()}
-    if isinstance(value, tuple):
+    if isinstance(value, (tuple, list)):
         return [_detach(item) for item in value]
     return value
 
@@ -629,7 +658,7 @@ class ReviewBundle:
     _document: Mapping[str, Any]
 
     def __post_init__(self) -> None:
-        detached = _detach(_freeze(self._document))
+        detached = _detach(self._document)
         _validate_bundle_document(detached)
         object.__setattr__(self, "_document", _freeze(detached))
 

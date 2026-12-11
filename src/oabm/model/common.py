@@ -95,62 +95,78 @@ def _validate_id(value: str, label: str = "id") -> None:
 
 
 _JSON_PRIMITIVE_TYPES = (str, bool, int)
+_JSON_FAST_PRIMITIVES = frozenset((str, int, bool, type(None)))
 
 
-def _validate_json_value(value: Any, path: str = "attributes") -> None:
-    if value is None:
-        return
-    value_type = type(value)
-    if value_type is str or value_type is int or value_type is bool:
-        return
-    if value_type is float:
-        if math.isfinite(value):
-            return
-        raise ContractError(f"{path} must be finite")
-    if value_type is dict:
-        for key, item in value.items():
-            if type(key) is not str and not isinstance(key, str):
-                raise ContractError(f"{path} keys must be strings")
-            if item is None:
-                continue
-            item_type = type(item)
-            if item_type is str or item_type is int or item_type is bool:
-                continue
-            if item_type is float:
-                if math.isfinite(item):
+def _validate_json_fast(root: Any) -> bool:
+    vtype = type(root)
+    primitives = _JSON_FAST_PRIMITIVES
+    if vtype in primitives:
+        return True
+    isfinite = math.isfinite
+    if vtype is float:
+        return isfinite(root)
+    if vtype is not dict and vtype is not list:
+        return False
+    stack = [root]
+    pop = stack.pop
+    append = stack.append
+    while stack:
+        value = pop()
+        if type(value) is dict:
+            for key, item in value.items():
+                if type(key) is not str:
+                    return False
+                itype = type(item)
+                if itype in primitives:
                     continue
-                raise ContractError(f"{path}.{key} must be finite")
-            _validate_json_value(item, f"{path}.{key}")
-        return
-    if value_type is list:
-        for index, item in enumerate(value):
-            if item is None:
-                continue
-            item_type = type(item)
-            if item_type is str or item_type is int or item_type is bool:
-                continue
-            if item_type is float:
-                if math.isfinite(item):
+                if itype is float:
+                    if isfinite(item):
+                        continue
+                    return False
+                if itype is dict or itype is list:
+                    append(item)
+                else:
+                    return False
+        else:
+            for item in value:
+                itype = type(item)
+                if itype in primitives:
                     continue
-                raise ContractError(f"{path}[{index}] must be finite")
-            _validate_json_value(item, f"{path}[{index}]")
-        return
-    if isinstance(value, _JSON_PRIMITIVE_TYPES):
+                if itype is float:
+                    if isfinite(item):
+                        continue
+                    return False
+                if itype is dict or itype is list:
+                    append(item)
+                else:
+                    return False
+    return True
+
+
+def _validate_json_value_slow(value: Any, path: str) -> None:
+    if value is None or isinstance(value, _JSON_PRIMITIVE_TYPES):
         return
     if isinstance(value, float):
         _finite(value, path)
         return
     if isinstance(value, list):
         for index, item in enumerate(value):
-            _validate_json_value(item, f"{path}[{index}]")
+            _validate_json_value_slow(item, f"{path}[{index}]")
         return
     if isinstance(value, dict):
         for key, item in value.items():
             if not isinstance(key, str):
                 raise ContractError(f"{path} keys must be strings")
-            _validate_json_value(item, f"{path}.{key}")
+            _validate_json_value_slow(item, f"{path}.{key}")
         return
     raise ContractError(f"{path} must contain only JSON-compatible values")
+
+
+def _validate_json_value(value: Any, path: str = "attributes") -> None:
+    if _validate_json_fast(value):
+        return
+    _validate_json_value_slow(value, path)
 
 
 def stable_id(kind: str, source_key: str) -> str:

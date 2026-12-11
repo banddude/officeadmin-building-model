@@ -2019,6 +2019,11 @@ _PANEL_SCHEDULE_COLON_HEADING_RE = re.compile(
     r"['\"\u2018\u2019\u201c\u201d]?(?P<panel>(?:[A-Z][A-Z0-9_.-]*|\d+[A-Z][A-Z0-9_.-]*))['\"\u2018\u2019\u201c\u201d]?\s*$",
     re.IGNORECASE,
 )
+
+
+def _match_panel_schedule_heading(text: str) -> re.Match[str] | None:
+    """Match either 'PANEL <TAG> SCHEDULE' or full-line 'Branch Panel: <TAG>' headings."""
+    return _PANEL_SCHEDULE_HEADING_RE.search(text) or _PANEL_SCHEDULE_COLON_HEADING_RE.match(text)
 _PANEL_SCHEDULE_NUMBER_RE = re.compile(r"^\s*(?P<circuit>\d+)\s*$")
 _NOTES_HEADING_RE = re.compile(r"^\s*(?:(?:DETAIL|GENERAL)\s+)?NOTES?\b", re.IGNORECASE)
 _SCHEDULE_CIRCUIT_COLUMN_RE = re.compile(r"^\s*(?:CKT|CIRCUITS?)\s*$", re.IGNORECASE)
@@ -2319,7 +2324,7 @@ def _panel_schedule_circuits(
     confirmed: set[str] = set()
     headings: list[tuple[PdfTextObservation, str]] = []
     for heading in texts:
-        match = _PANEL_SCHEDULE_HEADING_RE.search(heading.text) or _PANEL_SCHEDULE_COLON_HEADING_RE.match(heading.text)
+        match = _match_panel_schedule_heading(heading.text)
         if match is None:
             continue
         panel_tag = _normalize_tag(match.group("panel"))
@@ -12919,7 +12924,7 @@ class ElectricalPdfImporter:
         if self.schedule_reviews:
             heading_tags = {}
             for text in texts:
-                match = _PANEL_SCHEDULE_HEADING_RE.search(text.text)
+                match = _match_panel_schedule_heading(text.text)
                 if match:
                     heading_tags[(text.page, text.element_id)] = _normalize_tag(match.group("panel"))
             (reviewed_membership, reviewed_text_ids, schedule_review_diagnostics,

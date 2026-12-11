@@ -206,11 +206,9 @@ def generate_revision_register(before: BuildingModel, after: BuildingModel) -> R
 def validate_revision_register(payload) -> RevisionRegister:
     """Rebuild every reported value from retained, admitted canonical snapshots."""
     def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ContractError('duplicate revision register JSON key')
-            result[key] = value
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ContractError('duplicate revision register JSON key')
         return result
     try:
         actual = json.loads(bounded_source_json(payload), object_pairs_hook=unique, parse_float=_TokenFloat)

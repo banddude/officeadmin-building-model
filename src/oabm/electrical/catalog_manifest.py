@@ -96,10 +96,8 @@ def _https_url(value):
 
 def _decode(raw):
     def pairs(rows):
-        out = {}
-        for key, value in rows:
-            _require(key not in out, "duplicate JSON key")
-            out[key] = value
+        out = dict(rows)
+        _require(len(out) == len(rows), "duplicate JSON key")
         return out
 
     def constant(_):

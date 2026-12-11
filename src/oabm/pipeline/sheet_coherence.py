@@ -34,10 +34,8 @@ def _same(left, right):
 
 def _document(data, label):
     def pairs(items):
-        result = {}
-        for key, value in items:
-            _require(key not in result, label + ' contains duplicate JSON keys')
-            result[key] = value
+        result = dict(items)
+        _require(len(result) == len(items), label + ' contains duplicate JSON keys')
         return result
 
     def constant(value):

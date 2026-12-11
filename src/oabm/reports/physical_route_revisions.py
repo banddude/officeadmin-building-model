@@ -233,11 +233,9 @@ def _token_json(value):
 def validate_physical_route_comparison(payload):
     """Regenerate from both retained snapshots, checking all fields, not just hashes."""
     def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ContractError('duplicate comparison JSON key')
-            result[key] = value
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ContractError('duplicate comparison JSON key')
         return result
     try:
         actual = json.loads(bounded_source_json(payload), object_pairs_hook=unique, parse_float=_TokenFloat)

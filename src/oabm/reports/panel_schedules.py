@@ -401,24 +401,34 @@ class PanelScheduleReport:
     @classmethod
     def from_json(cls,text):
         def pairs(items):
-            result={}
-            for key,value in items:
-                if key in result:raise ContractError('duplicate panel report JSON key')
-                result[key]=value
+            result=dict(items)
+            if len(result)!=len(items):raise ContractError('duplicate panel report JSON key')
             return result
         def constant(value):raise ContractError('nonfinite panel report JSON number')
         try:
-            exact=json.loads(text,object_pairs_hook=pairs,parse_constant=constant,parse_float=_physical_json_float)
-            if isinstance(exact,dict):
-                rows=list(exact.get('unassigned_circuits', ())) if isinstance(exact.get('unassigned_circuits'),list) else []
-                for panel in exact.get('panels', ()) if isinstance(exact.get('panels'),list) else ():
+            data=json.loads(text,object_pairs_hook=pairs,parse_constant=constant)
+            has_line_arc=False
+            if isinstance(data,dict):
+                rows=list(data.get('unassigned_circuits', ())) if isinstance(data.get('unassigned_circuits'),list) else []
+                for panel in data.get('panels', ()) if isinstance(data.get('panels'),list) else ():
                     if isinstance(panel,dict) and isinstance(panel.get('circuits'),list):rows.extend(panel['circuits'])
                 for row in rows:
                     owner=row.get('source_owner') if isinstance(row,dict) else None
                     entity=owner.get('entity') if isinstance(owner,dict) and owner.get('collection')=='routes' else None
                     if isinstance(entity,dict) and entity.get('geometry_kind')=='line_arc_v1':
-                        validate_physical_json_numbers({'routes':[entity]})
-            data=json.loads(text,object_pairs_hook=pairs,parse_constant=constant)
+                        has_line_arc=True
+                        break
+            if has_line_arc:
+                exact=json.loads(text,object_pairs_hook=pairs,parse_constant=constant,parse_float=_physical_json_float)
+                if isinstance(exact,dict):
+                    rows=list(exact.get('unassigned_circuits', ())) if isinstance(exact.get('unassigned_circuits'),list) else []
+                    for panel in exact.get('panels', ()) if isinstance(exact.get('panels'),list) else ():
+                        if isinstance(panel,dict) and isinstance(panel.get('circuits'),list):rows.extend(panel['circuits'])
+                    for row in rows:
+                        owner=row.get('source_owner') if isinstance(row,dict) else None
+                        entity=owner.get('entity') if isinstance(owner,dict) and owner.get('collection')=='routes' else None
+                        if isinstance(entity,dict) and entity.get('geometry_kind')=='line_arc_v1':
+                            validate_physical_json_numbers({'routes':[entity]})
         except (TypeError,json.JSONDecodeError) as exc:raise ContractError('invalid panel report JSON') from exc
         return cls.from_dict(data)
 

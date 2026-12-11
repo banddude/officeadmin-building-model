@@ -1887,6 +1887,101 @@ def _create_root(
     return item
 
 
+def _ifc_nominal_value(ifc: ifcopenshell.file, value: Any) -> Any:
+    if hasattr(value, "is_a"):
+        return value
+    if isinstance(value, bool):
+        return ifc.createIfcBoolean(value)
+    if isinstance(value, int):
+        return ifc.createIfcInteger(value)
+    if isinstance(value, float):
+        return ifc.createIfcReal(value)
+    return ifc.createIfcLabel(str(value))
+
+
+def _find_existing_pset(product: Any, name: str) -> Any | None:
+    if product.is_a("IfcTypeObject"):
+        for existing in product.HasPropertySets or ():
+            if existing.is_a("IfcPropertySet") and existing.Name == name:
+                return existing
+        return None
+    for rel in getattr(product, "IsDefinedBy", None) or ():
+        if rel.is_a("IfcRelDefinesByProperties"):
+            definition = rel.RelatingPropertyDefinition
+            if definition is not None and definition.is_a("IfcPropertySet") and definition.Name == name:
+                return definition
+    return None
+
+
+def _create_custom_pset(
+    ifc: ifcopenshell.file,
+    product: Any,
+    name: str,
+    properties: Mapping[str, Any],
+    *,
+    global_id: str | None = None,
+) -> Any:
+    pset = _find_existing_pset(product, name)
+    if pset is not None:
+        if global_id is not None:
+            pset.GlobalId = global_id
+        current = list(pset.HasProperties or ())
+        by_name = {prop.Name: prop for prop in current}
+        updated = False
+        for prop_name, prop_value in properties.items():
+            key = str(prop_name)
+            existing_prop = by_name.get(key)
+            if prop_value is None:
+                if existing_prop is not None:
+                    current.remove(existing_prop)
+                    ifc.remove(existing_prop)
+                    del by_name[key]
+                    updated = True
+                continue
+            nominal = _ifc_nominal_value(ifc, prop_value)
+            if existing_prop is not None:
+                existing_prop.NominalValue = nominal
+            else:
+                new_prop = ifc.create_entity(
+                    "IfcPropertySingleValue",
+                    Name=key,
+                    NominalValue=nominal,
+                )
+                current.append(new_prop)
+                by_name[key] = new_prop
+                updated = True
+        if updated:
+            pset.HasProperties = current
+        return pset
+
+    pset = ifc.create_entity(
+        "IfcPropertySet",
+        GlobalId=global_id if global_id is not None else ifcopenshell.guid.new(),
+        Name=name,
+    )
+    if product.is_a("IfcTypeObject"):
+        existing = list(product.HasPropertySets or ())
+        existing.append(pset)
+        product.HasPropertySets = existing
+    else:
+        ifc.create_entity(
+            "IfcRelDefinesByProperties",
+            GlobalId=ifcopenshell.guid.new(),
+            RelatedObjects=[product],
+            RelatingPropertyDefinition=pset,
+        )
+    pset.HasProperties = [
+        ifc.create_entity(
+            "IfcPropertySingleValue",
+            Name=str(prop_name),
+            NominalValue=_ifc_nominal_value(ifc, prop_value),
+        )
+        for prop_name, prop_value in properties.items()
+        if prop_value is not None
+    ]
+    return pset
+
+
 def _add_canonical_pset(
     ifc: ifcopenshell.file,
     product: Any,
@@ -1894,7 +1989,6 @@ def _add_canonical_pset(
     ordinal: int,
     payload: Mapping[str, Any],
 ) -> None:
-    pset = ifcopenshell.api.pset.add_pset(ifc, product=product, name=CANONICAL_PSET)
     visible_properties: dict[str, Any] = {}
     # Version follows the model header, including every child property set.
     version = payload.get("schema_version")
@@ -1932,10 +2026,11 @@ def _add_canonical_pset(
         status = design.get("status") if isinstance(design, Mapping) else attributes.get("design_status")
         if status is not None:
             visible_properties["DesignStatus"] = str(status)
-    ifcopenshell.api.pset.edit_pset(
+    _create_custom_pset(
         ifc,
-        pset=pset,
-        properties={
+        product,
+        CANONICAL_PSET,
+        {
             "SchemaVersion": version,
             "CanonicalKind": kind,
             "CanonicalOrdinal": int(ordinal),
@@ -2048,8 +2143,6 @@ def _add_provenance_pset(
         if isinstance(record, Mapping)
     ]
     stable_key = str(payload.get("id") or payload.get("model_id") or "")
-    pset = ifcopenshell.api.pset.add_pset(ifc, product=product, name=PROVENANCE_PSET)
-    pset.GlobalId = canonical_id_to_ifc_guid(f"{stable_key}#OABM_Provenance")
     properties: dict[str, Any] = {
         "Derivation": ifc.createIfcLabel(_entity_derivation(records)),
         "InferredClaims": ifc.createIfcText(_scoped_claims(records, DERIVATION_INFERRED)),
@@ -2065,12 +2158,17 @@ def _add_provenance_pset(
             properties["DesignStatus"] = ifc.createIfcLabel(str(design_status))
     properties["Sources"] = ifc.createIfcText(_sources_text(records))
     properties["Methods"] = ifc.createIfcText(_methods_text(records))
-    ifcopenshell.api.pset.edit_pset(ifc, pset=pset, properties=properties)
+    _create_custom_pset(
+        ifc,
+        product,
+        PROVENANCE_PSET,
+        properties,
+        global_id=canonical_id_to_ifc_guid(f"{stable_key}#OABM_Provenance"),
+    )
 
 
 def _mark_adapter(ifc: ifcopenshell.file, product: Any, **properties: Any) -> None:
-    pset = ifcopenshell.api.pset.add_pset(ifc, product=product, name=ADAPTER_PSET)
-    ifcopenshell.api.pset.edit_pset(ifc, pset=pset, properties=properties)
+    _create_custom_pset(ifc, product, ADAPTER_PSET, properties)
 
 
 def _canonical_metadata(item: Any) -> dict[str, Any] | None:
@@ -3193,8 +3291,7 @@ def _raceway_visible_properties(data: Mapping[str, Any]) -> dict[str, Any]:
 
 def _add_raceway_product_pset(ifc: ifcopenshell.file, product: Any, selection: Any) -> None:
     from dataclasses import asdict
-    pset=ifcopenshell.api.pset.add_pset(ifc,product=product,name='OABM_RacewaySelection')
-    ifcopenshell.api.pset.edit_pset(ifc,pset=pset,properties=_raceway_visible_properties(asdict(selection)))
+    _create_custom_pset(ifc, product, 'OABM_RacewaySelection', _raceway_visible_properties(asdict(selection)))
 
 
 def _validate_native_raceway_selection(data, canonical_items, route_segments, annotation):
@@ -3242,8 +3339,7 @@ def _raceway_outcome_properties(data):
 
 def _add_raceway_outcome_pset(ifc,product,outcome):
     from dataclasses import asdict
-    pset=ifcopenshell.api.pset.add_pset(ifc,product=product,name='OABM_RacewayOutcome')
-    ifcopenshell.api.pset.edit_pset(ifc,pset=pset,properties=_raceway_outcome_properties(asdict(outcome)))
+    _create_custom_pset(ifc, product, 'OABM_RacewayOutcome', _raceway_outcome_properties(asdict(outcome)))
 
 
 def _validate_native_raceway_outcome(data,canonical_items,route_segments,annotation):
@@ -3348,8 +3444,7 @@ def _tri_state(value: bool | None) -> str:
 
 
 def _add_fitting_projection(ifc, native, kind, data):
-    pset = ifcopenshell.api.pset.add_pset(ifc, product=native, name=_FITTING_PSETS[kind])
-    ifcopenshell.api.pset.edit_pset(ifc, pset=pset, properties=_fitting_properties(kind, data))
+    _create_custom_pset(ifc, native, _FITTING_PSETS[kind], _fitting_properties(kind, data))
 
 
 def _fitting_projection_matches(actual, expected, kind, *, canonical=False):
@@ -3449,8 +3544,7 @@ def _support_properties(kind,data):
 
 
 def _add_support_projection(ifc,native,kind,data):
-    pset=ifcopenshell.api.pset.add_pset(ifc,product=native,name=_SUPPORT_PSETS[kind])
-    ifcopenshell.api.pset.edit_pset(ifc,pset=pset,properties=_support_properties(kind,data))
+    _create_custom_pset(ifc, native, _SUPPORT_PSETS[kind], _support_properties(kind, data))
 
 
 def _support_projection_matches(actual,expected,kind):

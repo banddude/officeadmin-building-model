@@ -5671,6 +5671,13 @@ def _page_dashed_arc_train_vector_ids(
 # A path painted at or below this constant alpha is a screened background
 # layer (architecture traced under the electrical work), not device linework.
 _SCREENED_BACKGROUND_ALPHA_MAX = 0.5
+# A stroked path painted at or above this grayscale luminance on a page that
+# also paints dark foreground strokes is a halftone architectural background
+# layer (CAD monochrome screening without PDF transparency).
+_SCREENED_BACKGROUND_GRAY_MIN = 0.55
+# Minimum stroke-weight ratio separating thick circuit-wiring runs from
+# thinner device-symbol linework when thick strokes form oversized chains.
+_WIRING_STROKE_WEIGHT_RATIO_MIN = 2.5
 
 
 def _painted_alpha(vector: PdfVectorPathObservation) -> float:
@@ -5685,16 +5692,29 @@ def _painted_alpha(vector: PdfVectorPathObservation) -> float:
     return max(alphas) if alphas else 1.0
 
 
+def _stroked_gray(vector: PdfVectorPathObservation) -> float | None:
+    """Grayscale luminance of a stroked path when available, else None."""
+
+    stroke_gray = vector.metadata.get("stroke_gray")
+    if stroke_gray is None:
+        return None
+    operator = str(vector.metadata.get("paint_operator") or "").encode("ascii", "replace")
+    if operator and operator not in _STROKING_PAINT_OPERATORS:
+        return None
+    return float(stroke_gray)
+
+
 def _screened_background_vector_ids(
     vectors: Sequence[PdfVectorPathObservation],
 ) -> set[str]:
-    """Paths painted translucent on a page that also paints opaque paths.
+    """Paths painted screened (translucent or light-gray halftone) on a foreground page.
 
-    CAD sheets trace the architecture under the electrical work through a
-    low constant alpha while the devices stay opaque. Those screened strokes
-    are not device glyph strokes, and chaining them into device clusters
-    makes the clusters too large to match. A page painted entirely
-    translucent keeps every path, since nothing there sets the devices apart.
+    CAD sheets trace the architecture under the electrical work either through
+    a low constant alpha or through light-gray halftone strokes while the
+    electrical devices stay opaque and dark. Those screened strokes are not
+    device glyph strokes, and chaining them into device clusters makes the
+    clusters too large to match. A page painted entirely translucent or
+    entirely light-gray keeps every path, since nothing sets devices apart.
     """
 
     alphas = {vector.element_id: _painted_alpha(vector) for vector in vectors}
@@ -5703,12 +5723,29 @@ def _screened_background_vector_ids(
         for vector in vectors
         if alphas[vector.element_id] > _SCREENED_BACKGROUND_ALPHA_MAX
     }
-    return {
-        vector.element_id
+    grays = {vector.element_id: _stroked_gray(vector) for vector in vectors}
+    dark_stroke_pages = {
+        vector.page
         for vector in vectors
-        if vector.page in opaque_pages
-        and alphas[vector.element_id] <= _SCREENED_BACKGROUND_ALPHA_MAX
+        if (gray := grays[vector.element_id]) is not None
+        and gray < _SCREENED_BACKGROUND_GRAY_MIN
     }
+    screened: set[str] = set()
+    for vector in vectors:
+        if (
+            vector.page in opaque_pages
+            and alphas[vector.element_id] <= _SCREENED_BACKGROUND_ALPHA_MAX
+        ):
+            screened.add(vector.element_id)
+            continue
+        gray = grays[vector.element_id]
+        if (
+            vector.page in dark_stroke_pages
+            and gray is not None
+            and gray >= _SCREENED_BACKGROUND_GRAY_MIN
+        ):
+            screened.add(vector.element_id)
+    return screened
 
 
 def _glyph_cluster_groups(
@@ -5803,6 +5840,83 @@ def _glyph_cluster_vectors(
     return (*opaque, *screened)
 
 
+def _cluster_opaque_vectors_with_wiring_separation(
+    vectors: Sequence[PdfVectorPathObservation],
+) -> tuple[_VectorCluster, ...]:
+    """Cluster foreground vectors while keeping thick wiring chains off thin symbols.
+
+    When a sheet draws circuit homerun arcs at a substantially heavier pen
+    weight (>= 2.5x) than its device symbols and those heavier strokes form
+    oversized wiring chains (> _GLYPH_PATH_MAX_EXTENT_PT), clustering all pen
+    weights together causes wiring arcs to swallow adjacent thin device
+    symbols. Partitioning only pages that exhibit such oversized thick-stroke
+    wiring chains keeps thin device glyphs intact without splitting
+    multi-weight legend symbols that stay compact.
+    """
+
+    if not vectors:
+        return ()
+
+    vectors_by_page: dict[int, list[PdfVectorPathObservation]] = {}
+    for vector in vectors:
+        vectors_by_page.setdefault(vector.page, []).append(vector)
+
+    clusters: list[_VectorCluster] = []
+    for _page, page_vectors in sorted(vectors_by_page.items()):
+        weights_by_id: dict[str, float] = {}
+        positive_weights: set[float] = set()
+        for vector in page_vectors:
+            raw_lw = vector.metadata.get("line_width_pt")
+            lw = round(float(raw_lw), 2) if raw_lw is not None else 0.0
+            weights_by_id[vector.element_id] = lw
+            if lw > 0.0:
+                positive_weights.add(lw)
+
+        if len(positive_weights) < 2:
+            clusters.extend(_cluster_small_vector_glyphs(page_vectors))
+            continue
+
+        min_lw = min(positive_weights)
+        heavy_candidates = [
+            lw for lw in positive_weights if lw >= min_lw * _WIRING_STROKE_WEIGHT_RATIO_MIN
+        ]
+        if not heavy_candidates:
+            clusters.extend(_cluster_small_vector_glyphs(page_vectors))
+            continue
+
+        # Identify heavy stroke weights that actually form oversized chains
+        # (circuit wiring/routing) on this page.
+        wiring_weights: set[float] = set()
+        for lw in heavy_candidates:
+            lw_vectors = [v for v in page_vectors if weights_by_id[v.element_id] == lw]
+            if any(
+                (bbox := _vector_bbox(v))[2] - bbox[0] > _GLYPH_PATH_MAX_EXTENT_PT
+                or bbox[3] - bbox[1] > _GLYPH_PATH_MAX_EXTENT_PT
+                for v in lw_vectors
+            ):
+                wiring_weights.add(lw)
+                continue
+            lw_clusters = _cluster_small_vector_glyphs(lw_vectors)
+            kept_count = sum(len(cluster.vectors) for cluster in lw_clusters)
+            if kept_count < len(lw_vectors):
+                wiring_weights.add(lw)
+
+        if not wiring_weights:
+            clusters.extend(_cluster_small_vector_glyphs(page_vectors))
+            continue
+
+        wiring_vectors = [
+            v for v in page_vectors if weights_by_id[v.element_id] in wiring_weights
+        ]
+        symbol_vectors = [
+            v for v in page_vectors if weights_by_id[v.element_id] not in wiring_weights
+        ]
+        clusters.extend(_cluster_small_vector_glyphs(symbol_vectors))
+        clusters.extend(_cluster_small_vector_glyphs(wiring_vectors))
+
+    return tuple(clusters)
+
+
 def _glyph_clusters(
     document: PdfElectricalDocument,
     vectors: Sequence[PdfVectorPathObservation],
@@ -5817,7 +5931,7 @@ def _glyph_clusters(
 
     opaque, screened = _glyph_cluster_groups(document, vectors)
     clusters = (
-        *_cluster_small_vector_glyphs(opaque),
+        *_cluster_opaque_vectors_with_wiring_separation(opaque),
         *_cluster_small_vector_glyphs(screened),
     )
     return tuple(

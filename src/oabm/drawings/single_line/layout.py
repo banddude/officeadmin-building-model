@@ -320,24 +320,52 @@ def _plan_topology_pages(topology: Topology,drawing_bounds_mm, *, diagram_only=F
 
 
 def _crosses_box(a,b,box):
+    ax,ay=a;bx,by=b;l,t,r,bot=box
+    dx=bx-ax;dy=by-ay
+    if abs(dx)<1e-10:
+        if ax<l or ax>r:return False
+        if abs(dy)<1e-10:return t<=ay<=bot
+        return (ay<=bot and by>=t) if dy>0 else (by<=bot and ay>=t)
+    if abs(dy)<1e-10:
+        if ay<t or ay>bot:return False
+        return (ax<=r and bx>=l) if dx>0 else (bx<=r and ax>=l)
     lo,hi=0.0,1.0
-    for start,end,low,high in ((a[0],b[0],box[0],box[2]),(a[1],b[1],box[1],box[3])):
-        delta=end-start
-        if abs(delta)<1e-10:
-            if start<low or start>high:return False
-        else:
-            one,two=(low-start)/delta,(high-start)/delta
-            lo=max(lo,min(one,two));hi=min(hi,max(one,two))
-            if lo>hi:return False
-    return True
+    one,two=(l-ax)/dx,(r-ax)/dx
+    if one>two:one,two=two,one
+    if one>lo:lo=one
+    if two<hi:hi=two
+    if lo>hi:return False
+    one,two=(t-ay)/dy,(bot-ay)/dy
+    if one>two:one,two=two,one
+    if one>lo:lo=one
+    if two<hi:hi=two
+    return lo<=hi
 
 
 def _segments_cross(a,b,c,d):
-    def orient(p,q,r):return (q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0])
-    def on(p,q,r):return min(p[0],q[0])-1e-8<=r[0]<=max(p[0],q[0])+1e-8 and min(p[1],q[1])-1e-8<=r[1]<=max(p[1],q[1])+1e-8
-    one,two,three,four=orient(a,b,c),orient(a,b,d),orient(c,d,a),orient(c,d,b)
+    ax,ay=a;bx,by=b;cx,cy=c;dx,dy=d
+    if ax<=bx:ab_x0,ab_x1=ax,bx
+    else:ab_x0,ab_x1=bx,ax
+    if cx<=dx:cd_x0,cd_x1=cx,dx
+    else:cd_x0,cd_x1=dx,cx
+    if ab_x1+1e-8<cd_x0 or cd_x1+1e-8<ab_x0:return False
+    if ay<=by:ab_y0,ab_y1=ay,by
+    else:ab_y0,ab_y1=by,ay
+    if cy<=dy:cd_y0,cd_y1=cy,dy
+    else:cd_y0,cd_y1=dy,cy
+    if ab_y1+1e-8<cd_y0 or cd_y1+1e-8<ab_y0:return False
+    abx=bx-ax;aby=by-ay
+    one=abx*(cy-ay)-aby*(cx-ax)
+    two=abx*(dy-ay)-aby*(dx-ax)
+    cdx=dx-cx;cdy=dy-cy
+    three=cdx*(ay-cy)-cdy*(ax-cx)
+    four=cdx*(by-cy)-cdy*(bx-cx)
     if one*two<0 and three*four<0:return True
-    return any(abs(value)<1e-8 and on(p,q,r) for value,p,q,r in ((one,a,b,c),(two,a,b,d),(three,c,d,a),(four,c,d,b)))
+    if -1e-8<one<1e-8 and ab_x0-1e-8<=cx<=ab_x1+1e-8 and ab_y0-1e-8<=cy<=ab_y1+1e-8:return True
+    if -1e-8<two<1e-8 and ab_x0-1e-8<=dx<=ab_x1+1e-8 and ab_y0-1e-8<=dy<=ab_y1+1e-8:return True
+    if -1e-8<three<1e-8 and cd_x0-1e-8<=ax<=cd_x1+1e-8 and cd_y0-1e-8<=ay<=cd_y1+1e-8:return True
+    if -1e-8<four<1e-8 and cd_x0-1e-8<=bx<=cd_x1+1e-8 and cd_y0-1e-8<=by<=cd_y1+1e-8:return True
+    return False
 
 
 def _clear_segment(a,b,boxes,segments=()):
@@ -380,23 +408,90 @@ def _channel_path(start,end,bounds,boxes,segments,*,gaps=(3,7)):
     if len(xs)*len(ys)>20000:return None
     xi={x:i for i,x in enumerate(xs)};yi={y:i for i,y in enumerate(ys)}
     if start[0] not in xi or start[1] not in yi or end[0] not in xi or end[1] not in yi:return None
+    nxs=len(xs);nys=len(ys)
+    end_i,end_j=xi[end[0]],yi[end[1]]
+    seg_records=[(c[0] if c[0]<=d[0] else d[0],c[1] if c[1]<=d[1] else d[1],d[0] if c[0]<=d[0] else c[0],d[1] if c[1]<=d[1] else c[1],c,d) for c,d in segments]
+    row_boxes={};row_segs={};col_boxes={};col_segs={}
+    h_clear={};v_clear={}
+    def is_h_clear(lo_i,j):
+        key=(lo_i,j)
+        cached=h_clear.get(key)
+        if cached is not None:return cached
+        y=ys[j];x0=xs[lo_i];x1=xs[lo_i+1]
+        rb=row_boxes.get(j)
+        if rb is None:
+            rb=[(l,r) for l,t,r,bot in boxes if t<=y<=bot]
+            row_boxes[j]=rb
+        for l,r in rb:
+            if x0<=r and x1>=l:
+                h_clear[key]=False;return False
+        rs=row_segs.get(j)
+        if rs is None:
+            rs=[(sx0,sx1,c,d) for sx0,sy0,sx1,sy1,c,d in seg_records if sy0-1e-8<=y<=sy1+1e-8]
+            row_segs[j]=rs
+        if rs:
+            a=(x0,y);b=(x1,y)
+            for sx0,sx1,c,d in rs:
+                if x0<=sx1+1e-8 and x1>=sx0-1e-8 and _segments_cross(a,b,c,d):
+                    h_clear[key]=False;return False
+        h_clear[key]=True;return True
+    def is_v_clear(i,lo_j):
+        key=(i,lo_j)
+        cached=v_clear.get(key)
+        if cached is not None:return cached
+        x=xs[i];y0=ys[lo_j];y1=ys[lo_j+1]
+        cb=col_boxes.get(i)
+        if cb is None:
+            cb=[(t,bot) for l,t,r,bot in boxes if l<=x<=r]
+            col_boxes[i]=cb
+        for t,bot in cb:
+            if y0<=bot and y1>=t:
+                v_clear[key]=False;return False
+        cs=col_segs.get(i)
+        if cs is None:
+            cs=[(sy0,sy1,c,d) for sx0,sy0,sx1,sy1,c,d in seg_records if sx0-1e-8<=x<=sx1+1e-8]
+            col_segs[i]=cs
+        if cs:
+            a=(x,y0);b=(x,y1)
+            for sy0,sy1,c,d in cs:
+                if y0<=sy1+1e-8 and y1>=sy0-1e-8 and _segments_cross(a,b,c,d):
+                    v_clear[key]=False;return False
+        v_clear[key]=True;return True
     initial=(xi[start[0]],yi[start[1]],-1)
     queue=[(0,0,initial)];cost={initial:0};previous={};serial=0;finish=None
     expansions=0
+    inf=float('inf')
     while queue:
         expansions+=1
         if expansions>12000:return None
         value,_,state=heapq.heappop(queue)
         if value!=cost[state]:continue
         i,j,direction=state
-        if (xs[i],ys[j])==end:finish=state;break
-        for ni,nj,axis in ((i-1,j,0),(i+1,j,0),(i,j-1,1),(i,j+1,1)):
-            if not (0<=ni<len(xs) and 0<=nj<len(ys)):continue
-            a,b=(xs[i],ys[j]),(xs[ni],ys[nj])
-            if not _clear_segment(a,b,boxes,segments):continue
-            total=value+math.dist(a,b)+(7 if direction not in {-1,axis} else 0)
-            next_state=(ni,nj,axis)
-            if total<cost.get(next_state,float('inf')):
+        if i==end_i and j==end_j:finish=state;break
+        turn_h=0 if direction in (-1,0) else 7
+        turn_v=0 if direction in (-1,1) else 7
+        if i>0 and is_h_clear(i-1,j):
+            total=value+(xs[i]-xs[i-1])+turn_h
+            next_state=(i-1,j,0)
+            if total<cost.get(next_state,inf):
+                cost[next_state]=total;previous[next_state]=state;serial+=1
+                heapq.heappush(queue,(total,serial,next_state))
+        if i+1<nxs and is_h_clear(i,j):
+            total=value+(xs[i+1]-xs[i])+turn_h
+            next_state=(i+1,j,0)
+            if total<cost.get(next_state,inf):
+                cost[next_state]=total;previous[next_state]=state;serial+=1
+                heapq.heappush(queue,(total,serial,next_state))
+        if j>0 and is_v_clear(i,j-1):
+            total=value+(ys[j]-ys[j-1])+turn_v
+            next_state=(i,j-1,1)
+            if total<cost.get(next_state,inf):
+                cost[next_state]=total;previous[next_state]=state;serial+=1
+                heapq.heappush(queue,(total,serial,next_state))
+        if j+1<nys and is_v_clear(i,j):
+            total=value+(ys[j+1]-ys[j])+turn_v
+            next_state=(i,j+1,1)
+            if total<cost.get(next_state,inf):
                 cost[next_state]=total;previous[next_state]=state;serial+=1
                 heapq.heappush(queue,(total,serial,next_state))
     if finish is None:return None

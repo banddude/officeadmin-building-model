@@ -23,17 +23,41 @@ from .symbol_scope import SymbolScope
 from .takeoff import SourceImage, _strings, _unit_box, _validate_rendered_images
 
 
+_PRUNE_PRIMITIVES = frozenset((str, int, float, bool, type(None)))
+_PRUNE_FIELD_NAMES_CACHE: dict[type, tuple[str, ...]] = {}
+
+
 def _portable(value):
     """Preserve typed legacy symbol omissions inside nested audit artifacts."""
     def prune(source, encoded):
-        if isinstance(source, (SymbolMark, SymbolProposal)) and source.scope is None:
-            encoded.pop("scope", None)
-            if isinstance(source, SymbolProposal):
-                encoded.pop("scope_sources", None)
-        if is_dataclass(source) and not isinstance(source, type):
-            for field in fields(source):
-                if field.name in encoded:
-                    prune(getattr(source, field.name), encoded[field.name])
+        stype = type(source)
+        if stype in _PRUNE_PRIMITIVES:
+            return encoded
+        if stype is tuple or stype is list:
+            for child, data in zip(source, encoded):
+                if type(child) not in _PRUNE_PRIMITIVES:
+                    prune(child, data)
+            return encoded
+        if stype is dict:
+            for key, child in source.items():
+                if type(child) not in _PRUNE_PRIMITIVES:
+                    prune(child, encoded[key if type(key) is str else str(key)])
+            return encoded
+        if stype is SymbolMark or stype is SymbolProposal or isinstance(source, (SymbolMark, SymbolProposal)):
+            if source.scope is None:
+                encoded.pop("scope", None)
+                if stype is SymbolProposal or isinstance(source, SymbolProposal):
+                    encoded.pop("scope_sources", None)
+        if hasattr(stype, "__dataclass_fields__") and not isinstance(source, type):
+            fnames = _PRUNE_FIELD_NAMES_CACHE.get(stype)
+            if fnames is None:
+                fnames = tuple(f.name for f in fields(stype))
+                _PRUNE_FIELD_NAMES_CACHE[stype] = fnames
+            for fname in fnames:
+                if fname in encoded:
+                    child = getattr(source, fname)
+                    if type(child) not in _PRUNE_PRIMITIVES:
+                        prune(child, encoded[fname])
         elif isinstance(source, (tuple, list)):
             for child, data in zip(source, encoded):
                 prune(child, data)

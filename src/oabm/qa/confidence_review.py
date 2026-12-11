@@ -105,20 +105,62 @@ class _FrozenList(list):
     __setitem__ = __delitem__ = append = extend = insert = pop = remove = clear = sort = reverse = __iadd__ = __imul__ = _refuse
 
 
+_DETACH_PRIMITIVES = frozenset((str, bool, int, type(None)))
+
+
 def _detach(value):
+    vtype = type(value)
+    if vtype in _DETACH_PRIMITIVES:
+        return value
+    if vtype is float:
+        if math.isfinite(value):
+            return value
+        raise ValueError("review facts must contain portable finite JSON values")
+    if vtype is dict:
+        out = {}
+        for key, item in value.items():
+            if type(key) is not str and not isinstance(key, str):
+                raise ValueError("review JSON object keys must be strings")
+            itype = type(item)
+            if itype in _DETACH_PRIMITIVES:
+                out[key] = item
+            elif itype is float and math.isfinite(item):
+                out[key] = item
+            else:
+                out[key] = _detach(item)
+        return out
+    if vtype is list:
+        return [
+            item if type(item) in _DETACH_PRIMITIVES else _detach(item)
+            for item in value
+        ]
     if isinstance(value, Mapping):
-        if any(not isinstance(key,str) for key in value):
+        if any(not isinstance(key, str) for key in value):
             raise ValueError("review JSON object keys must be strings")
-        return {key:_detach(item) for key,item in value.items()}
-    if isinstance(value,list):return [_detach(item) for item in value]
-    if value is None or isinstance(value,(str,bool,int)):return value
-    if isinstance(value,float) and math.isfinite(value):return value
+        return {key: _detach(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_detach(item) for item in value]
+    if isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return value
     raise ValueError("review facts must contain portable finite JSON values")
 
 
 def _freeze(value):
-    if isinstance(value,dict):return _FrozenDict({key:_freeze(item) for key,item in value.items()})
-    if isinstance(value,list):return _FrozenList(_freeze(item) for item in value)
+    vtype = type(value)
+    if vtype in _DETACH_PRIMITIVES or vtype is float:
+        return value
+    if vtype is dict or isinstance(value, dict):
+        return _FrozenDict({
+            key: (item if type(item) in _DETACH_PRIMITIVES or type(item) is float else _freeze(item))
+            for key, item in value.items()
+        })
+    if vtype is list or isinstance(value, list):
+        return _FrozenList(
+            item if type(item) in _DETACH_PRIMITIVES or type(item) is float else _freeze(item)
+            for item in value
+        )
     return value
 
 

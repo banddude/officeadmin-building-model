@@ -518,9 +518,16 @@ class CircuitProposalRun(Portable):
 
 
 def _invocation(request):
-    from .circuit_transport import circuit_output_schema, circuit_transport_prompt, TRANSPORT_VERSION
-    prompt=circuit_transport_prompt(request);schema=circuit_output_schema(request)
-    return {'request':request.to_dict(),'transport':{'version':TRANSPORT_VERSION,'prompt':prompt,
+    from .circuit_transport import (
+        _circuit_output_schema_validated,
+        _circuit_transport_prompt_validated,
+        TRANSPORT_VERSION,
+    )
+    data=_portable(request) if type(request) is CircuitProposalRequest else request.to_dict()
+    request=CircuitProposalRequest.from_dict(data)
+    prompt=_circuit_transport_prompt_validated(request, data)
+    schema=_circuit_output_schema_validated(request)
+    return {'request':data,'transport':{'version':TRANSPORT_VERSION,'prompt':prompt,
         'output_schema':schema,'prompt_sha256':hashlib.sha256(prompt.encode()).hexdigest(),
         'schema_fingerprint':digest(schema)}}
 
@@ -528,12 +535,13 @@ def dispatch_circuit_proposal(request, policy, *, review_policy, model, review, 
     if not isinstance(request,CircuitProposalRequest) or not isinstance(policy,CircuitRoutingPolicy) or not isinstance(review_policy,CircuitReviewPolicy):raise ContractError('typed circuit task, routing and review policies required')
     if not isinstance(journal,AttemptJournal):raise ContractError('durable circuit attempt journal required')
     _fresh_journal(journal)
-    request=CircuitProposalRequest.from_dict(request.to_dict());policy=CircuitRoutingPolicy.from_dict(policy.to_dict())
-    review_policy=CircuitReviewPolicy.from_dict(review_policy.to_dict())
+    request=CircuitProposalRequest.from_dict(_portable(request));policy=CircuitRoutingPolicy.from_dict(_portable(policy))
+    review_policy=CircuitReviewPolicy.from_dict(_portable(review_policy))
     request.validate_inputs(model=model,review=review,placement=placement,policy=policy,review_policy=review_policy,
                             images=images,documents=documents,policy_documents=policy_documents)
+    invocation=_invocation(request)
     common=dict(attempt_id=stable_id('circuit-attempt',f'{journal.run_id}:{len(journal.receipts)}'),role=policy.role,
-        endpoint=policy.endpoint,request_fingerprint=digest(_invocation(request)),policy_fingerprint=policy.fingerprint,reason=policy.mode+':circuit_primary')
+        endpoint=policy.endpoint,request_fingerprint=digest(invocation),policy_fingerprint=policy.fingerprint,reason=policy.mode+':circuit_primary')
     _fresh_journal(journal,claim=True)
     start=AttemptReceipt(**common,phase='start',status='started',timestamp_utc=datetime.now(timezone.utc).isoformat())
     journal.append(start)
@@ -541,10 +549,10 @@ def dispatch_circuit_proposal(request, policy, *, review_policy, model, review, 
     try:
         adapter=adapters.get(policy.endpoint.adapter_id)
         if not callable(adapter):raise ContractError('configured circuit adapter absent')
-        response=adapter(_invocation(request),images=dict(images),provider_id=policy.endpoint.provider_id,
+        response=adapter(invocation,images=dict(images),provider_id=policy.endpoint.provider_id,
             model_alias=policy.endpoint.model_alias,prompt_version=request.prompt_version)
         if not isinstance(response,CircuitAdapterReply):raise ContractError('circuit adapter requires transport metadata reply')
-        reply=CircuitAdapterReply.from_dict(response.to_dict())
+        reply=CircuitAdapterReply.from_dict(_portable(response))
         if policy.expected_model_id is not None and reply.resolved_model_id!=policy.expected_model_id:
             status='identity_mismatch';error='expected_resolved_model_identity_missing_or_mismatched'
         else:
@@ -600,8 +608,8 @@ class CompiledCircuitProposal:
 
 def compile_circuit_review(run, decision, *, review_policy, model, review, placement, images, documents, policy_documents, journal_path):
     if not isinstance(run,CircuitProposalRun) or not isinstance(decision,CircuitReviewDecision) or not isinstance(review_policy,CircuitReviewPolicy):raise ContractError('typed pending run and independent review required')
-    run=CircuitProposalRun.from_dict(run.to_dict());decision=CircuitReviewDecision.from_dict(decision.to_dict())
-    review_policy=CircuitReviewPolicy.from_dict(review_policy.to_dict())
+    run=CircuitProposalRun.from_dict(_portable(run));decision=CircuitReviewDecision.from_dict(_portable(decision))
+    review_policy=CircuitReviewPolicy.from_dict(_portable(review_policy))
     if run.policy.mode!='strong_baseline' or run.selected_attempt_id is None:raise ContractError('only a completed strong baseline can enter reviewed design')
     if AttemptJournal.read(journal_path)!=run.attempts:raise ContractError('circuit execution journal differs from reviewed run')
     run.request.validate_inputs(model=model,review=review,placement=placement,policy=run.policy,review_policy=review_policy,

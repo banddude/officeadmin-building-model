@@ -821,6 +821,103 @@ def _bbox_area(bbox: tuple[float, float, float, float]) -> float:
     return max(0.0, bbox[2] - bbox[0]) * max(0.0, bbox[3] - bbox[1])
 
 
+def _sheet_frame_title_block_strips(
+    page: PdfPageObservation,
+    frame_boxes: Sequence[tuple[float, float, float, float]],
+    strong_centers: Sequence[tuple[float, float]],
+) -> list[tuple[float, float, float, float]]:
+    """Detect T-junction title-block strips partitioned off a sheet frame.
+
+    CAD sheets commonly draw the title block by dropping a full-height vertical
+    divider (or full-width horizontal divider) onto the sheet border without
+    splitting the border segments at the T-junctions. Those strips never form
+    closed 4-segment loops, so `_ordinary_vector_rect_loops` misses them and
+    double-line title-block borders leak into paired-face wall evidence.
+    """
+
+    if len(strong_centers) < 2 or not frame_boxes:
+        return []
+    strips: list[tuple[float, float, float, float]] = []
+    for fx0, fy0, fx1, fy1 in frame_boxes:
+        frame_w = fx1 - fx0
+        frame_h = fy1 - fy0
+        if frame_w <= 24.0 or frame_h <= 24.0:
+            continue
+        right_xs: list[float] = []
+        left_xs: list[float] = []
+        bottom_ys: list[float] = []
+        top_ys: list[float] = []
+        for line in page.lines:
+            ax, ay = line.start_pt
+            bx, by = line.end_pt
+            if abs(ax - bx) <= 1.0:
+                lo_y, hi_y = (ay, by) if ay <= by else (by, ay)
+                if (
+                    hi_y - lo_y >= 0.75 * frame_h
+                    and lo_y >= fy0 - 2.0
+                    and hi_y <= fy1 + 2.0
+                ):
+                    x = 0.5 * (ax + bx)
+                    if fx0 + 0.70 * frame_w <= x <= fx1 - 12.0:
+                        right_xs.append(x)
+                    elif fx0 + 12.0 <= x <= fx0 + 0.30 * frame_w:
+                        left_xs.append(x)
+            elif abs(ay - by) <= 1.0:
+                lo_x, hi_x = (ax, bx) if ax <= bx else (bx, ax)
+                if (
+                    hi_x - lo_x >= 0.75 * frame_w
+                    and lo_x >= fx0 - 2.0
+                    and hi_x <= fx1 + 2.0
+                ):
+                    y = 0.5 * (ay + by)
+                    if fy0 + 12.0 <= y <= fy0 + 0.30 * frame_h:
+                        bottom_ys.append(y)
+                    elif fy0 + 0.70 * frame_h <= y <= fy1 - 12.0:
+                        top_ys.append(y)
+
+        # Pick the tightest divider that encloses >=2 strong markers, then
+        # widen across any companion double-line border within 2% of frame span.
+        double_tol_x = 0.02 * frame_w
+        double_tol_y = 0.02 * frame_h
+        if right_xs:
+            valid = [
+                x for x in right_xs
+                if sum(_inside((x, fy0, fx1, fy1), c) for c in strong_centers) >= 2
+            ]
+            if valid:
+                inner = max(valid)
+                outer = min((x for x in right_xs if inner - x <= double_tol_x), default=inner)
+                strips.append((outer, fy0, fx1, fy1))
+        if left_xs:
+            valid = [
+                x for x in left_xs
+                if sum(_inside((fx0, fy0, x, fy1), c) for c in strong_centers) >= 2
+            ]
+            if valid:
+                inner = min(valid)
+                outer = max((x for x in left_xs if x - inner <= double_tol_x), default=inner)
+                strips.append((fx0, fy0, outer, fy1))
+        if bottom_ys:
+            valid = [
+                y for y in bottom_ys
+                if sum(_inside((fx0, fy0, fx1, y), c) for c in strong_centers) >= 2
+            ]
+            if valid:
+                inner = min(valid)
+                outer = max((y for y in bottom_ys if y - inner <= double_tol_y), default=inner)
+                strips.append((fx0, fy0, fx1, outer))
+        if top_ys:
+            valid = [
+                y for y in top_ys
+                if sum(_inside((fx0, y, fx1, fy1), c) for c in strong_centers) >= 2
+            ]
+            if valid:
+                inner = max(valid)
+                outer = min((y for y in top_ys if inner - y <= double_tol_y), default=inner)
+                strips.append((fx0, outer, fx1, fy1))
+    return [bbox for bbox in strips if not _is_sheet_frame_enclosure(page, bbox)]
+
+
 def _title_block_exclusion(
     page: PdfPageObservation,
 ) -> tuple[tuple[tuple[float, float, float, float], ...], set[str]]:
@@ -832,13 +929,17 @@ def _title_block_exclusion(
     if not strong_centers:
         return (), set()
 
-    candidate_boxes = [
+    all_boxes = [
         item.bbox_pt for item in _ordinary_vector_rect_loops(page)
     ] + [item.bbox_pt for item in page.rects]
     # A sheet frame enclosing title markers is never the title block itself,
     # including on ordinary FLOOR PLAN sheets without a construction title.
+    frame_boxes = [
+        bbox for bbox in all_boxes
+        if _is_sheet_frame_enclosure(page, bbox)
+    ]
     candidate_boxes = [
-        bbox for bbox in candidate_boxes
+        bbox for bbox in all_boxes
         if not _is_sheet_frame_enclosure(page, bbox)
     ]
     multi_label_boxes = [
@@ -858,6 +959,12 @@ def _title_block_exclusion(
                 exclusion_boxes.append(
                     min(containing, key=lambda bbox: (_bbox_area(bbox), bbox))
                 )
+    if not exclusion_boxes and frame_boxes:
+        strip_boxes = _sheet_frame_title_block_strips(page, frame_boxes, strong_centers)
+        if strip_boxes:
+            exclusion_boxes.append(
+                min(strip_boxes, key=lambda bbox: (_bbox_area(bbox), bbox))
+            )
 
     unique_boxes = tuple(sorted(set(exclusion_boxes)))
     excluded_ids = {
@@ -7731,6 +7838,7 @@ def _nested_rect_wall_evidence(
     page: PdfPageObservation,
     meters_per_point: float,
     options: ImportOptions,
+    excluded_boxes: Sequence[tuple[float, float, float, float]] = (),
 ) -> list[RegionEvidence]:
     """Outer edges of rectangle pairs whose four insets are wall-thickness gaps."""
 
@@ -7743,7 +7851,12 @@ def _nested_rect_wall_evidence(
     rects = sorted(
         (rect for rect in page.rects
          if not _is_sheet_frame_enclosure(page, rect.bbox_pt)
-         and not any(_inside(rect.bbox_pt, center) for center in title_centers)),
+         and not any(_inside(rect.bbox_pt, center) for center in title_centers)
+         and not any(
+             _inside(box, (rect.bbox_pt[0], rect.bbox_pt[1]))
+             and _inside(box, (rect.bbox_pt[2], rect.bbox_pt[3]))
+             for box in excluded_boxes
+         )),
         key=lambda rect: (rect.bbox_pt, rect.element_id),
     )
     starts = [rect.bbox_pt[0] for rect in rects]
@@ -7821,6 +7934,7 @@ def _drawing_region_evidence(
     excluded_line_ids: set[str],
     *,
     use_wall_layers: bool = True,
+    excluded_boxes: Sequence[tuple[float, float, float, float]] = (),
 ) -> tuple[str, tuple[RegionEvidence, ...]]:
     """Wall evidence that says where building drawings sit on a sheet."""
 
@@ -7859,7 +7973,7 @@ def _drawing_region_evidence(
         )
     if meters_per_point is None:
         return "unavailable_without_sheet_scale", ()
-    evidence = _nested_rect_wall_evidence(page, meters_per_point, options)
+    evidence = _nested_rect_wall_evidence(page, meters_per_point, options, excluded_boxes=excluded_boxes)
     if page.lines:
         provisional = _Transform2D(
             meters_per_point=meters_per_point,
@@ -8018,7 +8132,8 @@ def _split_sheet(
 
     title_boxes, title_line_ids = _title_block_exclusion(page)
     evidence_kind, evidence = _drawing_region_evidence(
-        page, meters_per_point, options, title_line_ids, use_wall_layers=use_wall_layers,
+        page, meters_per_point, options, title_line_ids,
+        use_wall_layers=use_wall_layers, excluded_boxes=title_boxes,
     )
     if meters_per_point is not None:
         separation_pt = max(72.0, _REGION_SEPARATION_M / meters_per_point)
@@ -8253,9 +8368,10 @@ def region_wall_evidence(
     page = wall_geometry_page(page, expand_native_fills=_construction_title_and_sheet_mark(page))
 
     options = options or ImportOptions()
-    _, title_line_ids = _title_block_exclusion(page)
+    title_boxes, title_line_ids = _title_block_exclusion(page)
     kind, evidence = _drawing_region_evidence(
-        page, meters_per_point, options, title_line_ids, use_wall_layers=use_wall_layers,
+        page, meters_per_point, options, title_line_ids,
+        use_wall_layers=use_wall_layers, excluded_boxes=title_boxes,
     )
     x0, y0, x1, y1 = bbox_pt[0] - 1.0, bbox_pt[1] - 1.0, bbox_pt[2] + 1.0, bbox_pt[3] + 1.0
     return kind, tuple(

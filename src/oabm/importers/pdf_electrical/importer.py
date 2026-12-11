@@ -7846,14 +7846,34 @@ def _lighting_rows_from_ruled_tables(
         if not value:
             return True  # An observed empty cell asserts no value.
         source_ids = cell.get("source_element_ids", ())
-        if len(source_ids) != 1 or source_ids[0] not in native:
-            return False
-        source = native[source_ids[0]]
         bbox = cell.get("bbox_pt", ())
-        return (len(bbox) == 4 and all(math.isfinite(float(v)) for v in bbox)
-                and bbox[0] < bbox[2] and bbox[1] < bbox[3]
-                and bbox[1] - 1 <= source.y_pt <= bbox[3] + 1
-                and value in " ".join(source.text.split()))
+        if not (len(bbox) == 4 and all(math.isfinite(float(v)) for v in bbox)
+                and bbox[0] < bbox[2] and bbox[1] < bbox[3]):
+            return False
+        if len(source_ids) == 1:
+            if source_ids[0] not in native:
+                return False
+            source = native[source_ids[0]]
+            return (bbox[1] - 1 <= source.y_pt <= bbox[3] + 1
+                    and value in " ".join(source.text.split()))
+        if len(source_ids) >= 2:
+            raw_lines = cell.get("text_lines")
+            if (not isinstance(raw_lines, (list, tuple))
+                    or len(raw_lines) != len(source_ids)
+                    or len(set(source_ids)) != len(source_ids)):
+                return False
+            cleaned_lines = [" ".join(str(line).split()) for line in raw_lines]
+            if any(not line for line in cleaned_lines) or " ".join(cleaned_lines) != value:
+                return False
+            for line, source_id in zip(cleaned_lines, source_ids):
+                if source_id not in native:
+                    return False
+                source = native[source_id]
+                if not (bbox[1] - 1 <= source.y_pt <= bbox[3] + 1
+                        and line in " ".join(source.text.split())):
+                    return False
+            return True
+        return False
 
     header_cells = rows[header_index]
     if any(cell is None or not bound_cell(cell) for cell in header_cells):

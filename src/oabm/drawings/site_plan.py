@@ -667,6 +667,8 @@ def _validate_graphics(graphics,request,sheet):
     submittal=graphics.get("submittal")
     if submittal is not None:_validate_submittal(submittal,features)
     dimension_ids=set()
+    detail_feature_sets={d["id"]:set(d["feature_ids"]) for d in graphics["detail_views"]}
+    all_feature_ids=set(features)
     for dim in graphics["dimensions"]:
         if submittal is not None and "start_xy" in dim:
             _keys(dim,{"id","view_id","start_xy","end_xy","offset_mm","source_ids"},{"text"},label="submittal dimension request")
@@ -688,7 +690,7 @@ def _validate_graphics(graphics,request,sheet):
         dimension_ids.add(dim["id"])
         if dim["view_id"] not in seen:
             raise ValueError("dimension references unknown drawing view")
-        selected=set(features) if dim["view_id"]=="overview" else set(next(d["feature_ids"] for d in graphics["detail_views"] if d["id"]==dim["view_id"]))
+        selected=all_feature_ids if dim["view_id"]=="overview" else detail_feature_sets[dim["view_id"]]
         for end in ("start","end"):
             key,index=dim[end+"_feature_id"],dim[end+"_point_index"]
             if key not in selected or type(index) is not int or not 0<=index<len(features[key]["points"]):
@@ -1071,9 +1073,10 @@ def _render_drafted_site_body(request,sheet,graphics):
             for missing in audit["unplaced_labels"]:note(missing["text"]+" ("+missing["source_ids"][0]+", "+view_id+")",tuple(missing["source_ids"]))
         for row in request["features"]:
             if row["kind"]=="route" and not row["points"]:note(row["label"]+" ["+row["route_status"]+"] - no geometry ("+row["id"]+")",(row["id"],))
+        detail_feature_tuples={d["id"]:tuple(d["feature_ids"]) for d in graphics["detail_views"]}
         for detail_id,diagnostics in focus_annotations.items():
             if diagnostics["state"]!="placed":
-                note("Detail "+detail_id+": focus annotation has no fully clear placement; see the numbered enlargement.",tuple(next(d["feature_ids"] for d in graphics["detail_views"] if d["id"]==detail_id)))
+                note("Detail "+detail_id+": focus annotation has no fully clear placement; see the numbered enlargement.",detail_feature_tuples[detail_id])
         note("Plan dimensions are coordinate-derived; verify source qualifications.",(reference,))
         note("No survey, engineering or completeness approval.",(reference,))
     all_drawings=DrawingSet(request["id"],tuple(views),(),source_index)

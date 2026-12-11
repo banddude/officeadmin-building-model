@@ -8572,3 +8572,16 @@ def test_default_symbol_rules_classify_meter_and_bus_equipment() -> None:
         kind, canonical_type, _ = classification
         assert kind == "equipment", phrase
         assert canonical_type == expected_type, phrase
+
+
+def test_default_symbol_rules_classify_common_breaker_variants() -> None:
+    from oabm.importers.pdf_electrical.importer import DEFAULT_SYMBOL_RULES, _classify_semantic_text
+
+    for phrase in ("FUSED BREAKER", "MAIN BREAKER", "FEEDER BREAKER", "MOLDED CASE BREAKER"):
+        classification, _ = _classify_semantic_text(
+            phrase, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
+        )
+        assert classification is not None, phrase
+        kind, canonical_type, _ = classification
+        assert kind == "equipment", phrase
+        assert canonical_type == "breaker", phrase

@@ -8461,3 +8461,33 @@ def test_tall_rcp_legend_recognizes_tagged_lighting_rows_and_preserves_general_s
     device_types = {d.device_type for d in model.electrical_devices}
     assert "luminaire" in device_types
     assert "exit_sign" in device_types
+
+
+def test_default_symbol_rules_classify_generator_transfer_switch_and_motor_starter() -> None:
+    """Common single-line and power legend labels classify to canonical equipment types."""
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _classify_semantic_text,
+    )
+
+    assert _classify_semantic_text("STANDBY GENERATOR", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "generator",
+    )
+    assert _classify_semantic_text("AUTOMATIC TRANSFER SWITCH", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "transfer_switch",
+    )
+    assert _classify_semantic_text("COMBINATION BREAKER/STARTER", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "motor_starter",
+    )
+    assert _classify_semantic_text("EQUIPMENT STARTER", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "motor_starter",
+    )
+    # A generator panelboard must remain panelboard, not generator.
+    assert _classify_semantic_text("GENERATOR PANELBOARD", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)[0][:2] == (
+        "equipment",
+        "panelboard",
+    )

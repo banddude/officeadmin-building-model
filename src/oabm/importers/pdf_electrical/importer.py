@@ -2731,6 +2731,48 @@ def _point_path_distance_pt(
     )
 
 
+def _point_within_path_distance_pt(
+    point: tuple[float, float],
+    observation: PdfVectorPathObservation,
+    tolerance_pt: float,
+) -> bool:
+    px, py = point
+    pts = observation.points_pt
+    n = len(pts)
+    if n == 2 and not observation.closed:
+        x0, y0 = pts[0]
+        x1, y1 = pts[1]
+        if (
+            px < (x0 if x0 < x1 else x1) - tolerance_pt
+            or px > (x0 if x0 > x1 else x1) + tolerance_pt
+            or py < (y0 if y0 < y1 else y1) - tolerance_pt
+            or py > (y0 if y0 > y1 else y1) + tolerance_pt
+        ):
+            return False
+        return _point_segment_distance_pt(point, pts[0], pts[1]) <= tolerance_pt
+    if n >= 2:
+        min_x = min(pt[0] for pt in pts)
+        max_x = max(pt[0] for pt in pts)
+        if px < min_x - tolerance_pt or px > max_x + tolerance_pt:
+            return False
+        min_y = min(pt[1] for pt in pts)
+        max_y = max(pt[1] for pt in pts)
+        if py < min_y - tolerance_pt or py > max_y + tolerance_pt:
+            return False
+    return _point_path_distance_pt(point, observation) <= tolerance_pt
+
+
+def _point_within_component_distance_pt(
+    point: tuple[float, float],
+    component: Sequence[PdfVectorPathObservation],
+    tolerance_pt: float,
+) -> bool:
+    return any(
+        _point_within_path_distance_pt(point, vector, tolerance_pt)
+        for vector in component
+    )
+
+
 def _paths_touch(
     first: PdfVectorPathObservation,
     second: PdfVectorPathObservation,
@@ -5062,23 +5104,34 @@ def _cluster_small_vector_glyphs(
         max_cell_y = math.floor(
             (second_bbox[3] + _GLYPH_CLUSTER_GAP_PT) / cell_size
         )
-        nearby_indexes: set[int] = set()
+        second_root = find(second_index)
+        page = second.page
+        seen_indexes: set[int] = set()
         for cell_x in range(min_cell_x, max_cell_x + 1):
             for cell_y in range(min_cell_y, max_cell_y + 1):
-                nearby_indexes.update(
-                    buckets.get((second.page, cell_x, cell_y), ())
-                )
-
-        for first_index in sorted(nearby_indexes):
-            first, first_bbox, _frec, _fgkey = small[first_index]
-            combined = _bbox_union(first_bbox, second_bbox)
-            if (
-                combined[2] - combined[0] > max_extent_pt
-                or combined[3] - combined[1] > max_extent_pt
-            ):
-                continue
-            if _bbox_gap_pt(first_bbox, second_bbox) <= _GLYPH_CLUSTER_GAP_PT:
-                union(first_index, second_index)
+                cell_bucket = buckets.get((page, cell_x, cell_y))
+                if not cell_bucket:
+                    continue
+                for first_index in cell_bucket:
+                    if first_index in seen_indexes:
+                        continue
+                    seen_indexes.add(first_index)
+                    first_root = find(first_index)
+                    if first_root == second_root:
+                        continue
+                    first_bbox = small[first_index][1]
+                    combined = _bbox_union(first_bbox, second_bbox)
+                    if (
+                        combined[2] - combined[0] > max_extent_pt
+                        or combined[3] - combined[1] > max_extent_pt
+                    ):
+                        continue
+                    if _bbox_gap_pt(first_bbox, second_bbox) <= _GLYPH_CLUSTER_GAP_PT:
+                        if first_root < second_root:
+                            parent[second_root] = first_root
+                            second_root = first_root
+                        else:
+                            parent[first_root] = second_root
 
         own_min_cell_x = math.floor(second_bbox[0] / cell_size)
         own_max_cell_x = math.floor(second_bbox[2] / cell_size)
@@ -13684,14 +13737,18 @@ class ElectricalPdfImporter:
             page = component[0].page
             rejected_branch_vector_ids.update(v.element_id for v in component)
             for entity in devices:
-                if entity_source_positions[entity.id][0] == page and min(
-                    _point_path_distance_pt(entity_source_positions[entity.id][1:], v)
-                    for v in component) <= self.topology_endpoint_radius_pt:
+                if entity_source_positions[entity.id][0] == page and _point_within_component_distance_pt(
+                    entity_source_positions[entity.id][1:],
+                    component,
+                    self.topology_endpoint_radius_pt,
+                ):
                         rejected_branch_load_ids.add(entity.id)
             for text in texts:
-                if text.page == page and min(_point_path_distance_pt(
-                    (text.x_pt, text.y_pt), v) for v in component
-                ) <= self.topology_annotation_radius_pt:
+                if text.page == page and _point_within_component_distance_pt(
+                    (text.x_pt, text.y_pt),
+                    component,
+                    self.topology_annotation_radius_pt,
+                ):
                     rejected_branch_annotation_ids.add(text.element_id)
         if architecture_document is not None:
             from .branch_ownership import source_branch_evidence
@@ -13728,8 +13785,11 @@ class ElectricalPdfImporter:
                     if branch_claims[v.element_id].classification != "electrical")
                 attached = {entity.id for entity in devices
                     if entity_source_positions[entity.id][0] == page
-                    and min(_point_path_distance_pt(entity_source_positions[entity.id][1:], v)
-                            for v in component) <= self.topology_endpoint_radius_pt}
+                    and _point_within_component_distance_pt(
+                        entity_source_positions[entity.id][1:],
+                        component,
+                        self.topology_endpoint_radius_pt,
+                    )}
                 # Keep source candidates visible even when no recognized load
                 # can be attached. No trimming and no unknown-as-wiring fallback.
                 source_evidence = branch_evidence_by_page[page]
@@ -13832,15 +13892,18 @@ class ElectricalPdfImporter:
                 rejected_branch_vector_ids.update(result.vector_ids)
                 for entity in devices:
                     entity_page, x_pt, y_pt = entity_source_positions[entity.id]
-                    if entity_page == page and complete and min(
-                        _point_path_distance_pt((x_pt,y_pt), vector) for vector in complete
-                    ) <= self.topology_endpoint_radius_pt:
+                    if entity_page == page and complete and _point_within_component_distance_pt(
+                        (x_pt, y_pt),
+                        complete,
+                        self.topology_endpoint_radius_pt,
+                    ):
                         rejected_branch_load_ids.add(entity.id)
                 for observation in texts:
-                    if observation.page == page and complete and min(
-                        _point_path_distance_pt((observation.x_pt,observation.y_pt),vector)
-                        for vector in complete
-                    ) <= self.topology_annotation_radius_pt:
+                    if observation.page == page and complete and _point_within_component_distance_pt(
+                        (observation.x_pt, observation.y_pt),
+                        complete,
+                        self.topology_annotation_radius_pt,
+                    ):
                         rejected_branch_annotation_ids.add(observation.element_id)
                 unresolved_circuits.append({**row, "kind": "homerun",
                     "source_element_id": result.arrowhead_ids[0],
@@ -13864,13 +13927,11 @@ class ElectricalPdfImporter:
                     )
                 ):
                     continue
-                if min(
-                    _point_path_distance_pt(
-                        (observation.x_pt, observation.y_pt),
-                        vector,
-                    )
-                    for vector in component
-                ) <= self.topology_annotation_radius_pt:
+                if _point_within_component_distance_pt(
+                    (observation.x_pt, observation.y_pt),
+                    component,
+                    self.topology_annotation_radius_pt,
+                ):
                     annotation_claim_counts[observation.element_id] += 1
                     has_annotation = True
             if architecture_document is not None and not has_annotation:
@@ -13882,10 +13943,11 @@ class ElectricalPdfImporter:
                 page = component[0].page
                 for entity in devices:
                     entity_page, x_pt, y_pt = entity_source_positions[entity.id]
-                    if entity_page == page and min(
-                        _point_path_distance_pt((x_pt, y_pt), vector)
-                        for vector in component
-                    ) <= self.topology_endpoint_radius_pt:
+                    if entity_page == page and _point_within_component_distance_pt(
+                        (x_pt, y_pt),
+                        component,
+                        self.topology_endpoint_radius_pt,
+                    ):
                         unresolved_branch_load_ids.add(entity.id)
 
         for component in homerun_components:
@@ -13896,16 +13958,14 @@ class ElectricalPdfImporter:
                 entity
                 for entity in devices
                 if entity_source_positions[entity.id][0] == page
-                and min(
-                    _point_path_distance_pt(
-                        (
-                            entity_source_positions[entity.id][1],
-                            entity_source_positions[entity.id][2],
-                        ),
-                        vector,
-                    )
-                    for vector in component
-                ) <= self.topology_endpoint_radius_pt
+                and _point_within_component_distance_pt(
+                    (
+                        entity_source_positions[entity.id][1],
+                        entity_source_positions[entity.id][2],
+                    ),
+                    component,
+                    self.topology_endpoint_radius_pt,
+                )
             ]
             if not load_entities:
                 reject_strict_branch(component)
@@ -13998,13 +14058,11 @@ class ElectricalPdfImporter:
                 for observation in texts
                 if observation.page == page
                 and observation.element_id not in schedule_text_ids
-                and min(
-                    _point_path_distance_pt(
-                        (observation.x_pt, observation.y_pt),
-                        vector,
-                    )
-                    for vector in component
-                ) <= self.topology_annotation_radius_pt
+                and _point_within_component_distance_pt(
+                    (observation.x_pt, observation.y_pt),
+                    component,
+                    self.topology_annotation_radius_pt,
+                )
             ]
             parsed = [
                 (
@@ -14549,14 +14607,11 @@ class ElectricalPdfImporter:
                 for observation in texts
                 if observation.page == page
                 and _CIRCUIT_RE.search(observation.text)
-                and min(
-                    _point_path_distance_pt(
-                        (observation.x_pt, observation.y_pt),
-                        vector,
-                    )
-                    for vector in component
+                and _point_within_component_distance_pt(
+                    (observation.x_pt, observation.y_pt),
+                    component,
+                    self.topology_annotation_radius_pt,
                 )
-                <= self.topology_annotation_radius_pt
             ]
             nearby_callouts.sort(key=lambda item: item.element_id)
             circuit_numbers = {

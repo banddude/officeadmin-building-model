@@ -232,9 +232,10 @@ def main(argv=None):
         args.output.mkdir(parents=False, exist_ok=False)
         for name, content in prepared.items():
             (args.output/name).write_bytes(content)
-        print(_json({"output_directory": str(args.output), "source_model_sha256": report.to_dict()["source"]["sha256"],
-                     "measured_route_count": report.to_dict()["totals"]["measured_route_count"],
-                     "excluded_legacy_route_count": report.to_dict()["totals"]["excluded_legacy_route_count"]}))
+        report_payload = report.to_dict()
+        print(_json({"output_directory": str(args.output), "source_model_sha256": report_payload["source"]["sha256"],
+                     "measured_route_count": report_payload["totals"]["measured_route_count"],
+                     "excluded_legacy_route_count": report_payload["totals"]["excluded_legacy_route_count"]}))
         return 0
     except (ContractError, VerificationStop, OSError, ValueError) as exc:
         parser.exit(2, f"physical route schedule: {exc}\n")

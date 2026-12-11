@@ -534,15 +534,12 @@ def _render_site_body_fit(request, sheet, *, graphics=None, include_legend=True)
             raise ValueError("detail_feature_ids requires explicit presentation_role=detail")
         selected=[row.get("id") for row in supplied_features if isinstance(row,dict)]
     excluded=[row.get("id") for row in supplied_features if isinstance(row,dict) and row.get("id") not in selected]
+    base_drawing=dict(scope_request["drawing"])
+    for key in ("detail_feature_ids","scale_mode","allowed_scales","allowed_legend_columns"):
+        base_drawing.pop(key,None)
     failures=[]
     for scale,columns in ((scale,columns) for scale in scales for columns in column_choices):
-        candidate=copy.deepcopy(scope_request)
-        candidate["drawing"].pop("detail_feature_ids",None)
-        candidate["drawing"].pop("scale_mode",None)
-        candidate["drawing"].pop("allowed_scales",None)
-        candidate["drawing"].pop("allowed_legend_columns",None)
-        candidate["drawing"]["legend_columns"]=columns
-        candidate["drawing"]["scale"]=scale
+        candidate={**scope_request,"drawing":{**base_drawing,"legend_columns":columns,"scale":scale}}
         try:
             result=_render_site_body_fixed(candidate,sheet,graphics=graphics,include_legend=include_legend,
                 dimensions=_graphics_dimensions(graphics,candidate,"overview",scale) if graphics else ())

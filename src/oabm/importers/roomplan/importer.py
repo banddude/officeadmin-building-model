@@ -1612,9 +1612,42 @@ def _polygon_area_xy(polygon: Polygon3D) -> float:
     return abs(area) / 2.0
 
 
+def _json_copy_value(value: Any) -> Any:
+    t = type(value)
+    if t is str or t is int or t is bool or value is None:
+        return value
+    if t is float:
+        if not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return value
+    if t is list or t is tuple:
+        return [_json_copy_value(item) for item in value]
+    if t is dict:
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            kt = type(k)
+            if kt is str:
+                key = k
+            elif kt is bool:
+                key = "true" if k else "false"
+            elif kt is int:
+                key = str(k)
+            elif kt is float:
+                if not math.isfinite(k):
+                    raise ValueError("Out of range float values are not JSON compliant")
+                key = repr(k)
+            elif k is None:
+                key = "null"
+            else:
+                raise TypeError(f"keys must be str, int, float, bool or None, not {kt.__name__}")
+            out[key] = _json_copy_value(v)
+        return out
+    return json.loads(json.dumps(value, allow_nan=False))
+
+
 def _json_copy(value: Any) -> Any:
     try:
-        return json.loads(json.dumps(value, allow_nan=False))
+        return _json_copy_value(value)
     except (TypeError, ValueError) as exc:
         raise RoomPlanImportError(
             "RoomPlan source metadata must be JSON-compatible"

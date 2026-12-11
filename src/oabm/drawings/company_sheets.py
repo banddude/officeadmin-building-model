@@ -33,9 +33,30 @@ DEFAULT_TEMPLATE = {'width_mm':914.4,'height_mm':609.6,'margin_mm':7.055555556,
                     'rail_width_mm':87.136111111,'rail_inset_mm':6.35}
 
 
+_NON_PRINTING_CATEGORIES = frozenset(('Cc','Cf','Cs','Cn','Zl','Zp'))
+_SUPPORTED_FONT_FAMILIES = frozenset(('Liberation Sans','DejaVu Sans','sans-serif'))
+_SUPPORTED_FONT_WEIGHTS = frozenset((300,400,500,600,700))
+_HEX_COLOR_RE = re.compile(r'none|#[0-9a-fA-F]{6}')
+_POINTS_SPLIT_RE = re.compile(r'[\s,]+')
+_ROTATE_TRANSFORM_RE = re.compile(r'rotate\((-?90|-?270|180)(?:\.0+)? (-?[0-9.]+) (-?[0-9.]+)\)')
+_XML_SPACE_VALUES = frozenset(('preserve','default'))
+_ANCHOR_OFFSETS = {'start': 0, 'middle': .5, 'end': 1}
+_ALLOWED_BODY_ATTRS = {
+    'g': frozenset((XML_SPACE,)),
+    'rect': frozenset(('x','y','width','height','fill','stroke','stroke-width')),
+    'line': frozenset(('x1','y1','x2','y2','stroke','stroke-width')),
+    'circle': frozenset(('cx','cy','r','fill','stroke','stroke-width')),
+    'polyline': frozenset(('points','fill','stroke','stroke-width','stroke-linejoin')),
+    'polygon': frozenset(('points','fill','stroke','stroke-width','stroke-linejoin')),
+    'text': frozenset(('x','y','font-size','font-family','font-weight','text-anchor','fill',XML_SPACE,'transform')),
+}
+
+
 def _xml_strings(value):
     """Reject XML 1.0 invalid code points before any output is reserved."""
     if isinstance(value,str):
+        if value.isascii() and value.isprintable():
+            return
         if any(not (ord(c) in (9,10,13) or 0x20<=ord(c)<=0xD7FF or
                     0xE000<=ord(c)<=0xFFFD or 0x10000<=ord(c)<=0x10FFFF) for c in value):
             raise ValueError('input contains an XML-invalid character')
@@ -47,9 +68,11 @@ def _xml_strings(value):
 
 def _printable(text):
     if not isinstance(text,str):raise ValueError('sheet text must be a string')
+    if text.isascii() and text.isprintable():
+        return text
     _xml_strings(text)
     for index,char in enumerate(text):
-        if unicodedata.category(char) in {'Cc','Cf','Cs','Cn','Zl','Zp'}:
+        if unicodedata.category(char) in _NON_PRINTING_CATEGORIES:
             raise ValueError(f'sheet text contains non-printing/control character U+{ord(char):04X} at character {index}')
     return text
 
@@ -83,12 +106,20 @@ def _font(family='Liberation Sans',weight=400):
         font=ImageFont.truetype(io.BytesIO(raw),1000,index=index)
         with TTFont(io.BytesIO(raw),fontNumber=index,lazy=True) as face:
             cmap=face.getBestCmap() or {}
-            font._oabm_codepoints=frozenset(cp for cp,glyph in cmap.items() if face.getGlyphID(glyph)!=0)
+            codepoints=frozenset(cp for cp,glyph in cmap.items() if face.getGlyphID(glyph)!=0)
+            font._oabm_codepoints=codepoints
+            font._oabm_ascii_printable_ok=all(cp in codepoints for cp in range(0x20,0x7F))
         font._oabm_font_sha256=_sha(raw)
     except (OSError,subprocess.SubprocessError,IndexError,ValueError,TTLibError,ImportError) as exc:
         raise ValueError(f'sheet font {family} (resolved {actual}): {exc}; requires Fontconfig (fc-match), '
                          'fontTools and a readable supported TrueType/OpenType face') from exc
     return font,actual,path,postscript
+
+
+@lru_cache(maxsize=8192)
+def _font_metrics_1000(font_family: str, font_weight: int, text: str) -> tuple[float, tuple[int, int, int, int]]:
+    font,_,_,_=_font(font_family,font_weight)
+    return font.getlength(text), font.getbbox(text,anchor='ls')
 
 
 def validate_sheet_text(text: str, *, font_family: str | None = None,
@@ -101,11 +132,14 @@ def validate_sheet_text(text: str, *, font_family: str | None = None,
     """
     _printable(text)
     if font_family is not None:
-        if font_family not in {'Liberation Sans','DejaVu Sans','sans-serif'} or font_weight not in {300,400,500,600,700}:
+        if font_family not in _SUPPORTED_FONT_FAMILIES or font_weight not in _SUPPORTED_FONT_WEIGHTS:
             raise ValueError('unsupported sheet font family/weight')
         font,actual,_,postscript=_font(font_family,font_weight)
+        if text.isascii() and font._oabm_ascii_printable_ok:
+            return text
+        codepoints=font._oabm_codepoints
         for index,char in enumerate(text):
-            if ord(char) not in font._oabm_codepoints:
+            if ord(char) not in codepoints:
                 raise ValueError(f'sheet text glyph U+{ord(char):04X} {char!r} at character {index} is unavailable '
                     f'in resolved font {actual} ({postscript}), requested {font_family}; '
                     'choose a font containing that glyph or supply an explicit supported value')
@@ -124,11 +158,10 @@ def measure_sheet_text(text: str, font_size_mm: float, *,
     validate_sheet_text(text,font_family=font_family,font_weight=font_weight)
     if type(font_size_mm) not in (int,float) or not math.isfinite(font_size_mm) or font_size_mm<=0:
         raise ValueError('font size must be positive finite millimetres')
-    if font_family not in {'Liberation Sans','DejaVu Sans','sans-serif'} or font_weight not in {300,400,500,600,700}:
+    if font_family not in _SUPPORTED_FONT_FAMILIES or font_weight not in _SUPPORTED_FONT_WEIGHTS:
         raise ValueError('unsupported sheet font family/weight')
-    font,_,_,_=_font(font_family,font_weight)
-    ink=font.getbbox(text,anchor='ls')
-    return (max(font.getlength(text),ink[2])-min(0,ink[0]))*font_size_mm/1000*1.01
+    length,ink=_font_metrics_1000(font_family,font_weight,text)
+    return (max(length,ink[2])-min(0,ink[0]))*font_size_mm/1000*1.01
 
 
 def _advance(text,size,weight=400,family='Liberation Sans'):
@@ -321,86 +354,102 @@ def _rows(text, width, size, weight=400):
     return result
 
 
-def _body_group(body, bounds):
+def _coord_num(attrib, key, default=0):
+    number=float(attrib.get(key,default))
+    if not math.isfinite(number): raise ValueError('body: nonfinite coordinate')
+    return number
+
+
+def _body_group_impl(body, bounds, *, collect_leaf_boxes=False):
     if '<!' in body: raise ValueError('body: declarations/entities are unsupported')
     try:root=ET.fromstring(body)
     except (ET.ParseError,TypeError) as exc:raise ValueError('body: supply a valid SVG g subtree') from exc
-    allowed={'g':{XML_SPACE},'rect':{'x','y','width','height','fill','stroke','stroke-width'},
-             'line':{'x1','y1','x2','y2','stroke','stroke-width'},
-             'circle':{'cx','cy','r','fill','stroke','stroke-width'},
-             'polyline':{'points','fill','stroke','stroke-width','stroke-linejoin'},
-             'polygon':{'points','fill','stroke','stroke-width','stroke-linejoin'},
-             'text':{'x','y','font-size','font-family','font-weight','text-anchor','fill',XML_SPACE,'transform'}}
+    allowed=_ALLOWED_BODY_ATTRS
     l,t,r,b=bounds
+    svg_prefix=f'{{{SVG}}}'
+    leaf_boxes=[] if collect_leaf_boxes else None
     for node in root.iter():
-        tag=node.tag.split('}')[-1]
-        if tag not in allowed or set(node.attrib)-allowed[tag]: raise ValueError(f'body: unsupported {tag} element/attributes')
-        for key,value in node.attrib.items():
-            if key==XML_SPACE and value not in {'preserve','default'}:raise ValueError('body: invalid xml:space value')
-            if key in {'fill','stroke'} and not re.fullmatch(r'none|#[0-9a-fA-F]{6}',value): raise ValueError('body: solid hex colors only')
-            if key=='font-family' and value not in {'sans-serif','Liberation Sans','DejaVu Sans'}: raise ValueError('body: unsupported font family')
-        def n(key,default=0):
-            number=float(node.get(key,default))
-            if not math.isfinite(number): raise ValueError('body: nonfinite coordinate')
-            return number
-        pad=n('stroke-width',1 if 'stroke' in node.attrib else 0)/2
+        raw_tag=node.tag
+        tag=raw_tag.rsplit('}',1)[-1] if '}' in raw_tag else raw_tag
+        allowed_attrs=allowed.get(tag)
+        attrib=node.attrib
+        if allowed_attrs is None or not allowed_attrs.issuperset(attrib):
+            raise ValueError(f'body: unsupported {tag} element/attributes')
+        for key,value in attrib.items():
+            if key==XML_SPACE and value not in _XML_SPACE_VALUES:raise ValueError('body: invalid xml:space value')
+            if (key=='fill' or key=='stroke') and not _HEX_COLOR_RE.fullmatch(value): raise ValueError('body: solid hex colors only')
+            if key=='font-family' and value not in _SUPPORTED_FONT_FAMILIES: raise ValueError('body: unsupported font family')
+        pad=_coord_num(attrib,'stroke-width',1 if 'stroke' in attrib else 0)/2
         if pad<0: raise ValueError('body: negative stroke width')
         box=None
         if tag=='rect':
-            x,y,w,h=n('x'),n('y'),n('width'),n('height')
+            x=_coord_num(attrib,'x');y=_coord_num(attrib,'y');w=_coord_num(attrib,'width');h=_coord_num(attrib,'height')
             if w<0 or h<0: raise ValueError('body: negative rectangle size')
             box=(x,y,x+w,y+h)
-        elif tag=='line': box=(min(n('x1'),n('x2')),min(n('y1'),n('y2')),max(n('x1'),n('x2')),max(n('y1'),n('y2')))
+        elif tag=='line':
+            x1=_coord_num(attrib,'x1');x2=_coord_num(attrib,'x2');y1=_coord_num(attrib,'y1');y2=_coord_num(attrib,'y2')
+            box=(x1 if x1<x2 else x2,y1 if y1<y2 else y2,x2 if x2>x1 else x1,y2 if y2>y1 else y1)
         elif tag=='circle':
-            x,y,rad=n('cx'),n('cy'),n('r')
+            x=_coord_num(attrib,'cx');y=_coord_num(attrib,'cy');rad=_coord_num(attrib,'r')
             if rad<0: raise ValueError('body: negative radius')
             box=(x-rad,y-rad,x+rad,y+rad)
-        elif tag in {'polyline','polygon'}:
-            # Round joins cannot extend more than half the stroke width from
-            # a vertex; SVG's default miter can extend several times farther.
-            # Emit the policy, so admitted geometry and actual ink agree.
-            if node.get('stroke-linejoin','round')!='round':
+        elif tag=='polyline' or tag=='polygon':
+            if attrib.get('stroke-linejoin','round')!='round':
                 raise ValueError('body: joined strokes require stroke-linejoin=round')
-            node.set('stroke-linejoin','round')
-            numbers=[float(v) for v in re.split(r'[\s,]+',node.get('points','').strip()) if v]
+            attrib['stroke-linejoin']='round'
+            numbers=[float(v) for v in _POINTS_SPLIT_RE.split(attrib.get('points','').strip()) if v]
             if len(numbers)<4 or len(numbers)%2 or not all(math.isfinite(v) for v in numbers): raise ValueError('body: invalid points')
             box=(min(numbers[::2]),min(numbers[1::2]),max(numbers[::2]),max(numbers[1::2]))
         elif tag=='text':
-            if list(node): raise ValueError('body: text must be plain text, no child spans')
-            node.attrib.setdefault(XML_SPACE,'preserve')
-            node.attrib.setdefault('font-size','3')
-            node.attrib.setdefault('font-family','Liberation Sans')
-            x,y,size=n('x'),n('y'),n('font-size',3)
+            if len(node): raise ValueError('body: text must be plain text, no child spans')
+            attrib.setdefault(XML_SPACE,'preserve')
+            attrib.setdefault('font-size','3')
+            attrib.setdefault('font-family','Liberation Sans')
+            x=_coord_num(attrib,'x');y=_coord_num(attrib,'y');size=_coord_num(attrib,'font-size',3)
             if size<=0: raise ValueError('body: positive font size required')
-            value=_printable(node.text or '')
-            weight=int(node.get('font-weight','400'))
-            if weight not in {300,400,500,600,700}:raise ValueError('body: unsupported font weight')
-            family=node.get('font-family','Liberation Sans')
+            value=node.text or ''
+            weight=int(attrib.get('font-weight','400'))
+            if weight not in _SUPPORTED_FONT_WEIGHTS:raise ValueError('body: unsupported font weight')
+            family=attrib.get('font-family','Liberation Sans')
             validate_sheet_text(value,font_family=family,font_weight=weight)
-            font,actual,_,_=_font(family,weight)
-            node.set('font-family',actual)
-            width=font.getlength(value)*size/1000
-            ink=font.getbbox(value,anchor='ls')
-            ink=tuple(v*size/1000 for v in ink)
-            anchor=node.get('text-anchor','start')
-            if anchor not in {'start','middle','end'}: raise ValueError('body: invalid text anchor')
-            x-=width*({'start':0,'middle':.5,'end':1}[anchor])
+            _,actual,_,_=_font(family,weight)
+            attrib['font-family']=actual
+            scale=size/1000
+            raw_len,raw_ink=_font_metrics_1000(family,weight,value)
+            width=raw_len*scale
+            ink0=raw_ink[0]*scale;ink1=raw_ink[1]*scale;ink2=raw_ink[2]*scale;ink3=raw_ink[3]*scale
+            anchor=attrib.get('text-anchor','start')
+            anchor_offset=_ANCHOR_OFFSETS.get(anchor)
+            if anchor_offset is None: raise ValueError('body: invalid text anchor')
+            x-=width*anchor_offset
             safety=size*.01
-            box=(x+min(0,ink[0])-safety,y+min(-size,ink[1]),x+max(width,ink[2])+safety,y+max(size*.3,ink[3]))
-            if 'transform' in node.attrib:
-                # Only quarter-turn text rotation about an explicit point; the
-                # admitted box is the exact rotation of the measured text box.
-                match=re.fullmatch(r'rotate\((-?90|-?270|180)(?:\.0+)? (-?[0-9.]+) (-?[0-9.]+)\)',node.get('transform'))
+            box=(x+(ink0 if ink0<0 else 0)-safety,y+(ink1 if ink1<-size else -size),x+(ink2 if ink2>width else width)+safety,y+(ink3 if ink3>size*.3 else size*.3))
+            transform=attrib.get('transform')
+            if transform is not None:
+                match=_ROTATE_TRANSFORM_RE.fullmatch(transform)
                 if not match: raise ValueError('body: text transform must be rotate(+/-90|180|270 cx cy)')
                 angle=math.radians(float(match.group(1)));cx,cy=float(match.group(2)),float(match.group(3))
-                corners=[(px,py) for px in (box[0],box[2]) for py in (box[1],box[3])]
-                rotated=[(cx+(px-cx)*math.cos(angle)-(py-cy)*math.sin(angle),cy+(px-cx)*math.sin(angle)+(py-cy)*math.cos(angle)) for px,py in corners]
+                ca=math.cos(angle);sa=math.sin(angle)
+                corners=((box[0],box[1]),(box[0],box[3]),(box[2],box[1]),(box[2],box[3]))
+                rotated=[(cx+(px-cx)*ca-(py-cy)*sa,cy+(px-cx)*sa+(py-cy)*ca) for px,py in corners]
                 box=(min(q[0] for q in rotated),min(q[1] for q in rotated),max(q[0] for q in rotated),max(q[1] for q in rotated))
         if box and (box[0]-pad<l or box[1]-pad<t or box[2]+pad>r or box[3]+pad>b):
             raise ValueError('body: content exceeds drawing_bounds_mm; paginate or move/resize content')
-        node.tag=f'{{{SVG}}}'+tag
+        if leaf_boxes is not None and tag!='g':
+            leaf_boxes.append((box,pad))
+        node.tag=svg_prefix+tag
     if root.tag!=f'{{{SVG}}}g': raise ValueError('body: root must be an SVG g group')
+    if collect_leaf_boxes:
+        return root, leaf_boxes
     return root
+
+
+def _body_group(body, bounds):
+    return _body_group_impl(body, bounds, collect_leaf_boxes=False)
+
+
+def _body_group_with_leaf_boxes(body, bounds):
+    return _body_group_impl(body, bounds, collect_leaf_boxes=True)
 
 
 def render_company_sheet_svg(sheet, *, body_svg=None, images=(), vectors=()):

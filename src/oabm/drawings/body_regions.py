@@ -10,7 +10,7 @@ import json
 import math
 import re
 import xml.etree.ElementTree as ET
-from .company_sheets import _body_group
+from .company_sheets import _body_group, _body_group_with_leaf_boxes
 
 
 @dataclass(frozen=True)
@@ -65,20 +65,18 @@ def compose_body_regions(parts, *, drawing_bounds_mm, clearance_mm=3.):
                 if l<orr+clearance_mm and ol<r+clearance_mm and t<ob+clearance_mm and ot<b+clearance_mm:
                     raise ValueError(f'regions {part.id}.{name} and {owner}.{other_name} overlap or violate clearance')
             regions.append((part.id,name,bounds));allocated.append((name,bounds))
-        _body_group(part.body_svg,drawing)
-        # Admission resolves output font names in its detached tree; preserve
-        # original requested faces for repeated shared validation below.
-        root=ET.fromstring(part.body_svg)
-        leaves=[node for node in root.iter() if node.tag.split('}')[-1]!='g']
-        if not leaves:raise ValueError(part.id+': body contains no drawable primitives')
+        _,leaf_boxes=_body_group_with_leaf_boxes(part.body_svg,drawing)
+        if not leaf_boxes:raise ValueError(part.id+': body contains no drawable primitives')
         assignments={name:0 for name,bounds in allocated}
-        for ordinal,leaf in enumerate(leaves):
-            subtree='<g>'+ET.tostring(leaf,encoding='unicode')+'</g>'
+        for ordinal,(box,pad) in enumerate(leaf_boxes):
             admitted=[]
-            for name,bounds in allocated:
-                try:_body_group(subtree,bounds)
-                except ValueError:continue
-                admitted.append(name)
+            if box is not None:
+                bx0=box[0]-pad;by0=box[1]-pad;bx1=box[2]+pad;by1=box[3]+pad
+                for name,(rl,rt,rr,rb) in allocated:
+                    if not (bx0<rl or by0<rt or bx1>rr or by1>rb):
+                        admitted.append(name)
+            else:
+                admitted=[name for name,_ in allocated]
             if len(admitted)!=1:raise ValueError(f'{part.id}: primitive {ordinal} is outside its declared regions; reserve all headers, strokes and footer ink')
             assignments[admitted[0]]+=1
         try:bindings=json.loads(json.dumps(part.source_bindings,allow_nan=False))

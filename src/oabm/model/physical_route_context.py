@@ -272,9 +272,9 @@ def _validate_physical_request_source(model: Any, context: PhysicalRoutingContex
     if context.start_port_id not in ports or context.end_port_id not in ports:
         raise ContractError("physical source is missing an endpoint port")
     # Reconstruct nested canonical records to revalidate mutated frozen owners.
-    from .model import _decode_dataclass
-    context = _decode_dataclass(PhysicalRoutingContext, _canonical_record(context))
-    requirements = _decode_dataclass(PhysicalRouteRequirements, _canonical_record(requirements))
+    from .model import _decode_dataclass, _encode
+    context = _decode_dataclass(PhysicalRoutingContext, _encode(context))
+    requirements = _decode_dataclass(PhysicalRouteRequirements, _encode(requirements))
     for identity in (context.start_port_id, context.end_port_id):
         port = ports[identity]
         point_ticks(port.pose.position, "source endpoint")
@@ -284,12 +284,23 @@ def _validate_physical_request_source(model: Any, context: PhysicalRoutingContex
         if any(isinstance(v, bool) for v in direction) or direction not in ((1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)):
             raise ContractError("physical source endpoint direction must be an exact signed unit axis")
     admission_mode = "canonical_python_snapshot"
+    model_sha256: str | None = None
     if source_json is not None:
-        from .physical_routes import _physical_json_float
+        from decimal import Decimal, DecimalException, InvalidOperation, localcontext
         from .model import BuildingModel
-        from .physical_routes import _raw_box, _raw_point
+        from .physical_routes import _UNREPRESENTABLE_JSON_NUMBER, _raw_box, _raw_point
+
+        def _parse_exact_float(token: str):
+            try:
+                value = Decimal(token)
+                return value if value.is_finite() else _UNREPRESENTABLE_JSON_NUMBER
+            except DecimalException:
+                return _UNREPRESENTABLE_JSON_NUMBER
+
         try:
-            raw = json.loads(source_json, parse_float=_physical_json_float)
+            with localcontext() as decimal_ctx:
+                decimal_ctx.traps[InvalidOperation] = True
+                raw = json.loads(source_json, parse_float=_parse_exact_float)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ContractError("invalid physical source JSON") from exc
         if not isinstance(raw, dict):
@@ -313,15 +324,27 @@ def _validate_physical_request_source(model: Any, context: PhysicalRoutingContex
                     _raw_box(item.get("geometry"))
                     exact_ticks(item.get("clearance_m", 0), "source blocker clearance", minimum="0", maximum="100")
         parsed = BuildingModel.from_json(source_json)
-        if compute_physical_source_sha256(parsed) != compute_physical_source_sha256(model):
+        parsed_sha256 = hashlib.sha256(parsed.to_json(indent=None).encode("utf-8")).hexdigest()
+        model_sha256 = compute_physical_source_sha256(model)
+        if parsed_sha256 != model_sha256:
             raise PhysicalRoutingAdmissionError('raw physical source snapshot differs from supplied model', category='invalid_input', reason='raw_source_mismatch')
         admission_mode = "raw_json_lexemes"
-    validate_request_binding(context, requirements)
+    # context and requirements were already canonically decoded above; encode once for binding hash.
+    context_snapshot = _encode(context)
+    context_snapshot.pop("request_sha256")
+    request_payload = {"context": context_snapshot, "requirements": _encode(requirements)}
+    request_sha256 = hashlib.sha256(
+        json.dumps(request_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    if request_sha256 != context.request_sha256:
+        raise PhysicalRoutingAdmissionError('physical request digest does not bind the full context and requirements', category='invalid_input', reason='stale_request_binding')
     if context.source_model_schema_version != model.schema_version:
         raise PhysicalRoutingAdmissionError('physical source schema binding is stale', category='invalid_input', reason='stale_schema_binding')
     if context.coordinate_frame_id != model.coordinate_system.frame_id:
         raise PhysicalRoutingAdmissionError('physical source frame binding is stale', category='invalid_input', reason='stale_frame_binding')
-    if context.source_model_sha256 != compute_physical_source_sha256(model):
+    if model_sha256 is None:
+        model_sha256 = compute_physical_source_sha256(model)
+    if context.source_model_sha256 != model_sha256:
         raise PhysicalRoutingAdmissionError('physical source model binding is stale; rebuild current coverage', category='invalid_input', reason='stale_source_binding')
     if requirements.route_id in {r.id for r in model.routes}:
         raise ContractError("physical source must be pre-route, not self-containing")

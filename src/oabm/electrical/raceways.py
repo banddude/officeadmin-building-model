@@ -12,8 +12,7 @@ _KIND='raceway-selection-producer'
 _METHOD='explicit-raceway-intent'
 _CATALOG_FIELDS=('product','route_type','wiring_method','designation_kind','designation','nominal_diameter_m')
 
-def _portable(value):
-    return json.loads(json.dumps(asdict(value),sort_keys=True,allow_nan=False))
+from ._portable import portable_json as _portable
 
 @dataclass(frozen=True,slots=True,kw_only=True)
 class RacewayCatalogEntry:

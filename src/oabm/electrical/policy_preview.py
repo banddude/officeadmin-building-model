@@ -30,8 +30,7 @@ def _sha(value):
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
 
 
-def _portable(value):
-    return json.loads(_json(asdict(value)))
+from ._portable import portable_json as _portable
 
 
 def _capture_policy(policy):

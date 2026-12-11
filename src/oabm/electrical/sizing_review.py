@@ -1,5 +1,5 @@
 """Local-only preview of a proposed sizing change; never applies a design."""
-from dataclasses import asdict
+from ._portable import portable_json
 import hashlib
 import json
 import re
@@ -59,7 +59,7 @@ def preview(model, proposal):
     if mapping.get('applied') is not False or mapping.get('circuit_id') != circuit.id or mapping.get('route_ids') != list(circuit.route_ids):
         raise ValueError('target mapping mismatch')
     expected_conductors = [
-        {'id':c.id,'role':c.role,'material':c.material,'size':c.size,'insulation':c.insulation,'count':c.count,'route_ids':list(c.route_ids),'confidence':c.confidence,'provenance':json.loads(json.dumps([asdict(p) for p in c.provenance],allow_nan=False))}
+        {'id':c.id,'role':c.role,'material':c.material,'size':c.size,'insulation':c.insulation,'count':c.count,'route_ids':list(c.route_ids),'confidence':c.confidence,'provenance': portable_json(c.provenance)}
         for c in detached.conductors if c.circuit_id == circuit.id
     ]
     expected_routes = [{'id':r.id,'route_type':r.route_type,'nominal_diameter_m':r.nominal_diameter_m} for r in detached.routes if r.id in circuit.route_ids and isinstance(r,Route)]

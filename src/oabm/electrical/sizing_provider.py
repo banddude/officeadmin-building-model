@@ -1,7 +1,7 @@
 """Explicit, opt-in circuit sizing provider boundary. Never applies a design."""
 import hashlib, json, math
 from importlib.resources import files
-from dataclasses import asdict
+from ._portable import portable_json
 from jsonschema import Draft202012Validator, ValidationError
 from oabm.model import BuildingModel, Circuit, Route
 
@@ -45,7 +45,7 @@ def request_from_canonical(circuit, design_inputs):
     data = dict(design_inputs)
     if 'source_evidence' in data:
         raise ValueError('source evidence must come from the model')
-    data['source_evidence'] = json.loads(json.dumps({'confidence':circuit.confidence, 'provenance':[asdict(p) for p in circuit.provenance]}, allow_nan=False))
+    data['source_evidence'] = portable_json({'confidence': circuit.confidence, 'provenance': circuit.provenance})
     poles = circuit.poles
     if poles is not None and 'hot_conductor_count' in data and poles != data['hot_conductor_count']:
         raise ValueError('canonical poles cannot be reconciled with hot conductor count')
@@ -112,7 +112,7 @@ def request_from_model(model, circuit_id, design_inputs):
         route = next(r for r in detached.routes if r.id == route_id)
         if 'length_evidence' in inputs:
             raise ValueError('route evidence must come from the model')
-        inputs['length_evidence'] = json.loads(json.dumps({'confidence':route.confidence, 'provenance':[asdict(p) for p in route.provenance]}, allow_nan=False))
+        inputs['length_evidence'] = portable_json({'confidence': route.confidence, 'provenance': route.provenance})
     elif 'length_evidence' in inputs or 'source_route_id' in inputs:
         raise ValueError('model route reference or evidence requires model centerline basis')
     return detached.model_id, hashlib.sha256(snapshot.encode()).hexdigest(), cid, inputs
@@ -229,7 +229,7 @@ def size_model_circuit(model, circuit_id, design_inputs, provider):
     response = _size_circuit(*request_from_model(detached, circuit_id, design_inputs), provider)
     circuit = next(c for c in detached.circuits if c.id == circuit_id)
     existing = [
-        {'id':c.id, 'role':c.role, 'material':c.material, 'size':c.size, 'insulation':c.insulation, 'count':c.count, 'route_ids':list(c.route_ids), 'confidence':c.confidence, 'provenance':json.loads(json.dumps([asdict(p) for p in c.provenance], allow_nan=False))}
+        {'id':c.id, 'role':c.role, 'material':c.material, 'size':c.size, 'insulation':c.insulation, 'count':c.count, 'route_ids':list(c.route_ids), 'confidence':c.confidence, 'provenance': portable_json(c.provenance)}
         for c in detached.conductors if c.circuit_id == circuit_id
     ]
     existing_routes = [{'id':r.id, 'route_type':r.route_type, 'nominal_diameter_m':r.nominal_diameter_m} for r in detached.routes if r.id in circuit.route_ids and isinstance(r, Route)]

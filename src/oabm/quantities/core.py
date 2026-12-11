@@ -97,7 +97,7 @@ class QuantityItem:
             "unit": self.unit,
             "variant": {key: value for key, value in self.variant},
             "source_entity_ids": list(self.source_entity_ids),
-            "provenance": [asdict(entry) for entry in self.provenance],
+            "provenance": [_provenance_to_dict(entry) for entry in self.provenance],
             "design_status": design_status,
             "geometry_status": geometry_status,
             "placement_status": placement_status,
@@ -105,7 +105,7 @@ class QuantityItem:
             "assembly_key": self.assembly_key,
         }
         if self.quantity_provenance is not None:
-            item["quantity_provenance"] = [asdict(entry) for entry in self.quantity_provenance]
+            item["quantity_provenance"] = [_provenance_to_dict(entry) for entry in self.quantity_provenance]
             item["quantity_derivation"] = _quantity_derivation(self.quantity_provenance)
         # Emitted only for grouped lines, so the default output stays
         # byte-identical to the plain takeoff.
@@ -798,7 +798,7 @@ def _ai_symbol_scope(entity):
                 SymbolProposal.from_dict(row)
         actual_evidence = [p for p in entity.provenance if p.method == 'ai-symbol-source-scope-v1']
         expected_evidence = source_scope_provenance(source_rows)
-        if sorted(digest(asdict(p)) for p in actual_evidence) != sorted(digest(asdict(p)) for p in expected_evidence):
+        if sorted(digest(_provenance_to_dict(p)) for p in actual_evidence) != sorted(digest(_provenance_to_dict(p)) for p in expected_evidence):
             raise ContractError('AI scope source assertions contradict retained evidence')
         scope = scope_from_proposals(source_rows)
         lane = entity.attributes.get("pdf_electrical")
@@ -989,6 +989,35 @@ def _polyline_length(route: Route | PhysicalRoute) -> float:
         math.sqrt((end.x - start.x) ** 2 + (end.y - start.y) ** 2 + (end.z - start.z) ** 2)
         for start, end in zip(points, points[1:])
     )
+
+
+def _copy_json_value(value):
+    t = type(value)
+    if value is None or t is str or t is int or t is float or t is bool:
+        return value
+    if t is dict:
+        return {k: _copy_json_value(v) for k, v in value.items()}
+    if t is list:
+        return [_copy_json_value(v) for v in value]
+    if t is tuple:
+        return tuple(_copy_json_value(v) for v in value)
+    return value
+
+
+def _provenance_to_dict(entry: Provenance) -> dict[str, object]:
+    if type(entry) is Provenance:
+        return {
+            "source_kind": entry.source_kind,
+            "source_id": entry.source_id,
+            "source_element_id": entry.source_element_id,
+            "page": entry.page,
+            "method": entry.method,
+            "confidence": entry.confidence,
+            "derivation": entry.derivation,
+            "scope_paths": entry.scope_paths,
+            "attributes": _copy_json_value(entry.attributes) if entry.attributes else {},
+        }
+    return asdict(entry)
 
 
 def _merge_provenance(*groups: Iterable[Provenance]) -> tuple[Provenance, ...]:

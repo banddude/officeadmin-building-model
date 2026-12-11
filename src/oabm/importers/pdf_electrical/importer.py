@@ -3002,9 +3002,20 @@ _LIGHTING_SCHEDULE_HEADER_ALIASES: Mapping[str, str] = {
 def _vector_bbox(
     observation: PdfVectorPathObservation,
 ) -> tuple[float, float, float, float]:
-    xs = [point[0] for point in observation.points_pt]
-    ys = [point[1] for point in observation.points_pt]
-    return min(xs), min(ys), max(xs), max(ys)
+    pts = observation.points_pt
+    x0, y0 = pts[0]
+    min_x = max_x = x0
+    min_y = max_y = y0
+    for x, y in pts[1:]:
+        if x < min_x:
+            min_x = x
+        elif x > max_x:
+            max_x = x
+        if y < min_y:
+            min_y = y
+        elif y > max_y:
+            max_y = y
+    return min_x, min_y, max_x, max_y
 
 
 def _bbox_union(
@@ -3042,17 +3053,20 @@ def _canonical_point_sequence(
     *,
     closed: bool,
 ) -> tuple[tuple[float, float], ...]:
-    if not points:
-        return ()
+    if len(points) <= 1:
+        return points
+    rev = points[::-1]
     if not closed:
-        reversed_points = tuple(reversed(points))
-        return min(points, reversed_points)
-
-    candidates: list[tuple[tuple[float, float], ...]] = []
-    for source in (points, tuple(reversed(points))):
-        for offset in range(len(source)):
-            candidates.append(source[offset:] + source[:offset])
-    return min(candidates)
+        return points if points <= rev else rev
+    min_pt = min(points)
+    best: tuple[tuple[float, float], ...] | None = None
+    for source in (points, rev):
+        for offset, pt in enumerate(source):
+            if pt == min_pt:
+                cand = source[offset:] + source[:offset]
+                if best is None or cand < best:
+                    best = cand
+    return best if best is not None else points
 
 
 def _cluster_shape_signature(
@@ -3062,63 +3076,81 @@ def _cluster_shape_signature(
     center_x = (bbox[0] + bbox[2]) / 2.0
     center_y = (bbox[1] + bbox[3]) / 2.0
     scale = max(bbox[2] - bbox[0], bbox[3] - bbox[1], 1e-9)
-    variants: list[tuple[Any, ...]] = []
+    prepared = [
+        (
+            _paint_family(vector),
+            vector.closed,
+            _vector_contains_bezier(vector),
+            tuple(
+                (round((x_pt - center_x) / scale, 4), round((y_pt - center_y) / scale, 4))
+                for x_pt, y_pt in vector.points_pt
+            ),
+        )
+        for vector in vectors
+    ]
+    if len(prepared) == 1:
+        paint, closed, has_bezier, base_pts = prepared[0]
+        best_pts = _canonical_point_sequence(base_pts, closed=closed)
+        for transformed in (
+            tuple((-y, x) for x, y in base_pts),
+            tuple((-x, -y) for x, y in base_pts),
+            tuple((y, -x) for x, y in base_pts),
+            tuple((-x, y) for x, y in base_pts),
+            tuple((-y, -x) for x, y in base_pts),
+            tuple((x, -y) for x, y in base_pts),
+            tuple((y, x) for x, y in base_pts),
+        ):
+            cand = _canonical_point_sequence(transformed, closed=closed)
+            if cand < best_pts:
+                best_pts = cand
+        return hashlib.sha256(repr(((paint, closed, has_bezier, best_pts),)).encode("utf-8")).hexdigest()[:24]
 
-    # One reflection plus quarter turns spans mirroring across either axis.
-    for mirrored in (False, True):
-        for rotation in range(4):
-            records: list[tuple[Any, ...]] = []
-            for vector in vectors:
-                normalized: list[tuple[float, float]] = []
-                for x_pt, y_pt in vector.points_pt:
-                    x = (x_pt - center_x) / scale
-                    y = (y_pt - center_y) / scale
-                    if mirrored:
-                        x = -x
-                    if rotation == 1:
-                        x, y = -y, x
-                    elif rotation == 2:
-                        x, y = -x, -y
-                    elif rotation == 3:
-                        x, y = y, -x
-                    normalized.append((round(x, 4), round(y, 4)))
-                points = _canonical_point_sequence(
-                    tuple(normalized),
-                    closed=vector.closed,
-                )
-                records.append(
-                    (
-                        _paint_family(vector),
-                        vector.closed,
-                        _vector_contains_bezier(vector),
-                        points,
-                    )
-                )
-            variants.append(tuple(sorted(records)))
+    best_variant: tuple[Any, ...] | None = None
+    for mode in range(8):
+        records: list[tuple[Any, ...]] = []
+        for paint, closed, has_bezier, base_pts in prepared:
+            if mode == 0:
+                tpts = base_pts
+            elif mode == 1:
+                tpts = tuple((-y, x) for x, y in base_pts)
+            elif mode == 2:
+                tpts = tuple((-x, -y) for x, y in base_pts)
+            elif mode == 3:
+                tpts = tuple((y, -x) for x, y in base_pts)
+            elif mode == 4:
+                tpts = tuple((-x, y) for x, y in base_pts)
+            elif mode == 5:
+                tpts = tuple((-y, -x) for x, y in base_pts)
+            elif mode == 6:
+                tpts = tuple((x, -y) for x, y in base_pts)
+            else:
+                tpts = tuple((y, x) for x, y in base_pts)
+            records.append((paint, closed, has_bezier, _canonical_point_sequence(tpts, closed=closed)))
+        records.sort()
+        variant = tuple(records)
+        if best_variant is None or variant < best_variant:
+            best_variant = variant
+    return hashlib.sha256(repr(best_variant).encode("utf-8")).hexdigest()[:24]
 
-    canonical = min(variants)
-    return hashlib.sha256(repr(canonical).encode("utf-8")).hexdigest()[:24]
+
+def _single_vector_geometry_record(vector: PdfVectorPathObservation) -> tuple[Any, ...]:
+    rounded = tuple((round(x, 3), round(y, 3)) for x, y in vector.points_pt)
+    return (
+        _paint_family(vector),
+        vector.closed,
+        _vector_contains_bezier(vector),
+        _canonical_point_sequence(rounded, closed=vector.closed),
+    )
 
 
 def _cluster_geometry_key(
     vectors: Sequence[PdfVectorPathObservation],
 ) -> str:
-    records: list[tuple[Any, ...]] = []
-    for vector in vectors:
-        rounded = tuple(
-            (round(point[0], 3), round(point[1], 3))
-            for point in vector.points_pt
-        )
-        records.append(
-            (
-                _paint_family(vector),
-                vector.closed,
-                _vector_contains_bezier(vector),
-                _canonical_point_sequence(rounded, closed=vector.closed),
-            )
-        )
-    canonical = tuple(sorted(records))
-    return hashlib.sha256(repr(canonical).encode("utf-8")).hexdigest()[:24]
+    if len(vectors) == 1:
+        return hashlib.sha256(repr((_single_vector_geometry_record(vectors[0]),)).encode("utf-8")).hexdigest()[:24]
+    records = [_single_vector_geometry_record(vector) for vector in vectors]
+    records.sort()
+    return hashlib.sha256(repr(tuple(records)).encode("utf-8")).hexdigest()[:24]
 
 
 def _transform_normalized_point(
@@ -3960,30 +3992,46 @@ def _make_vector_cluster(
     stripped_text_tags: Sequence[str] = (),
     cleanup_actions: Sequence[str] = (),
     excluded_source_element_ids: Sequence[str] = (),
+    _precomputed_ordered: tuple[PdfVectorPathObservation, ...] | None = None,
+    _precomputed_bbox: tuple[float, float, float, float] | None = None,
+    _precomputed_geometry_key: str | None = None,
 ) -> _VectorCluster:
-    ordered = tuple(
-        sorted(
-            vectors,
-            key=lambda vector: (
-                _vector_bbox(vector),
-                _cluster_geometry_key((vector,)),
-                vector.element_id,
-            ),
+    if _precomputed_ordered is not None:
+        ordered = _precomputed_ordered
+    elif len(vectors) == 1:
+        ordered = (vectors[0],)
+    else:
+        ordered = tuple(
+            sorted(
+                vectors,
+                key=lambda vector: (
+                    _vector_bbox(vector),
+                    _cluster_geometry_key((vector,)),
+                    vector.element_id,
+                ),
+            )
         )
+    if _precomputed_bbox is not None:
+        bbox = _precomputed_bbox
+    else:
+        bbox = _vector_bbox(ordered[0])
+        for vector in ordered[1:]:
+            bbox = _bbox_union(bbox, _vector_bbox(vector))
+    geometry_key = (
+        _precomputed_geometry_key
+        if _precomputed_geometry_key is not None
+        else _cluster_geometry_key(ordered)
     )
-    bbox = _vector_bbox(ordered[0])
-    for vector in ordered[1:]:
-        bbox = _bbox_union(bbox, _vector_bbox(vector))
     return _VectorCluster(
         page=ordered[0].page,
         vectors=ordered,
         bbox_pt=bbox,
         center_pt=((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0),
         shape_signature=_cluster_shape_signature(ordered, bbox),
-        geometry_key=_cluster_geometry_key(ordered),
-        stripped_text_tags=tuple(sorted(set(stripped_text_tags))),
-        cleanup_actions=tuple(dict.fromkeys(cleanup_actions)),
-        excluded_source_element_ids=tuple(sorted(set(excluded_source_element_ids))),
+        geometry_key=geometry_key,
+        stripped_text_tags=tuple(sorted(set(stripped_text_tags))) if stripped_text_tags else (),
+        cleanup_actions=tuple(dict.fromkeys(cleanup_actions)) if cleanup_actions else (),
+        excluded_source_element_ids=tuple(sorted(set(excluded_source_element_ids))) if excluded_source_element_ids else (),
     )
 
 
@@ -4458,6 +4506,8 @@ def _cluster_small_vector_glyphs(
         tuple[
             PdfVectorPathObservation,
             tuple[float, float, float, float],
+            tuple[Any, ...],
+            str,
         ]
     ] = []
     for vector in vectors:
@@ -4466,7 +4516,9 @@ def _cluster_small_vector_glyphs(
             bbox[2] - bbox[0] <= max_extent_pt
             and bbox[3] - bbox[1] <= max_extent_pt
         ):
-            small.append((vector, bbox))
+            rec = _single_vector_geometry_record(vector)
+            gkey = hashlib.sha256(repr((rec,)).encode("utf-8")).hexdigest()[:24]
+            small.append((vector, bbox, rec, gkey))
 
     small.sort(
         key=lambda item: (
@@ -4475,7 +4527,7 @@ def _cluster_small_vector_glyphs(
             round(item[1][1], 6),
             round(item[1][2], 6),
             round(item[1][3], 6),
-            _cluster_geometry_key((item[0],)),
+            item[3],
         )
     )
     parent = list(range(len(small)))
@@ -4498,7 +4550,7 @@ def _cluster_small_vector_glyphs(
 
     cell_size = _GLYPH_CLUSTER_INDEX_CELL_PT
     buckets: dict[tuple[int, int, int], list[int]] = {}
-    for second_index, (second, second_bbox) in enumerate(small):
+    for second_index, (second, second_bbox, _rec, _gkey) in enumerate(small):
         min_cell_x = math.floor(
             (second_bbox[0] - _GLYPH_CLUSTER_GAP_PT) / cell_size
         )
@@ -4519,7 +4571,7 @@ def _cluster_small_vector_glyphs(
                 )
 
         for first_index in sorted(nearby_indexes):
-            first, first_bbox = small[first_index]
+            first, first_bbox, _frec, _fgkey = small[first_index]
             combined = _bbox_union(first_bbox, second_bbox)
             if (
                 combined[2] - combined[0] > max_extent_pt
@@ -4540,31 +4592,43 @@ def _cluster_small_vector_glyphs(
                     [],
                 ).append(second_index)
 
-    grouped: dict[int, list[tuple[PdfVectorPathObservation, tuple[float, float, float, float]]]] = {}
+    grouped: dict[int, list[tuple[PdfVectorPathObservation, tuple[float, float, float, float], tuple[Any, ...], str]]] = {}
     for index, item in enumerate(small):
         grouped.setdefault(find(index), []).append(item)
 
     clusters: list[_VectorCluster] = []
     for group in grouped.values():
-        vectors_in_group = tuple(
-            sorted(
-                (item[0] for item in group),
-                key=lambda vector: (
-                    _vector_bbox(vector),
-                    _cluster_geometry_key((vector,)),
-                    vector.element_id,
-                ),
+        if len(group) == 1:
+            vector, bbox, _rec, gkey = group[0]
+            clusters.append(
+                _make_vector_cluster(
+                    (vector,),
+                    _precomputed_ordered=(vector,),
+                    _precomputed_bbox=bbox,
+                    _precomputed_geometry_key=gkey,
+                )
             )
-        )
+            continue
         bbox = group[0][1]
-        for _vector, vector_bbox in group[1:]:
-            bbox = _bbox_union(bbox, vector_bbox)
+        for item in group[1:]:
+            bbox = _bbox_union(bbox, item[1])
         if (
             bbox[2] - bbox[0] > max_extent_pt
             or bbox[3] - bbox[1] > max_extent_pt
         ):
             continue
-        clusters.append(_make_vector_cluster(vectors_in_group))
+        group.sort(key=lambda item: (item[1], item[3], item[0].element_id))
+        vectors_in_group = tuple(item[0] for item in group)
+        records = sorted(item[2] for item in group)
+        gkey = hashlib.sha256(repr(tuple(records)).encode("utf-8")).hexdigest()[:24]
+        clusters.append(
+            _make_vector_cluster(
+                vectors_in_group,
+                _precomputed_ordered=vectors_in_group,
+                _precomputed_bbox=bbox,
+                _precomputed_geometry_key=gkey,
+            )
+        )
 
     return tuple(
         sorted(

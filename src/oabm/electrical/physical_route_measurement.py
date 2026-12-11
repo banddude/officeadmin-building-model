@@ -1,5 +1,21 @@
 """Explicit geometric measurements only; no routing or electrical certification."""
 from dataclasses import asdict
+
+def _prov_dict(p):
+    return {
+        'source_kind': p.source_kind,
+        'source_id': p.source_id,
+        'source_element_id': p.source_element_id,
+        'page': p.page,
+        'method': p.method,
+        'confidence': p.confidence,
+        'derivation': p.derivation,
+        'scope_paths': list(p.scope_paths) if p.scope_paths is not None else None,
+        'attributes': dict(p.attributes) if p.attributes is not None else None,
+    }
+
+def _vec3_dict(v):
+    return {'x': v.x, 'y': v.y, 'z': v.z}
 from fractions import Fraction
 import hashlib
 import json
@@ -61,8 +77,8 @@ def _capture_physical_measurement(model, circuit_id):
         geometry.append({'segment_id':segment.id,'kind':segment.kind,
                          'start_joint_id':segment.start_joint_id,'end_joint_id':segment.end_joint_id,
                          'length_ticks':fact.get('length_ticks'), 'radius_ticks':fact.get('radius_ticks'),
-                         'confidence':segment.confidence,'provenance':[asdict(p) for p in segment.provenance],
-                         'plane_normal':asdict(segment.plane_normal) if segment.kind=='quarter_arc' else None,
+                         'confidence':segment.confidence,'provenance':[_prov_dict(p) for p in segment.provenance],
+                         'plane_normal':_vec3_dict(segment.plane_normal) if segment.kind=='quarter_arc' else None,
                          'turn':segment.turn if segment.kind=='quarter_arc' else None})
     result = {
         'version':'physical-route-measurement-v1','purpose':'geometric_measurement_only',
@@ -78,13 +94,13 @@ def _capture_physical_measurement(model, circuit_id):
                             'pi_upper_decimal':'3.14159265358979323846264338328',
                             'ticks_per_foot':_TICKS_PER_FOOT,'microfeet_per_foot':_MICROFEET},
         'one_way_centerline_feet_upper':feet,'geometry':geometry,
-        'joints':[{'id':j.id,'position':asdict(j.position),'position_ticks':list(point_ticks(j.position)),'confidence':j.confidence,'provenance':[asdict(p) for p in j.provenance]} for j in route.joints],
-        'route_confidence':route.confidence,'route_provenance':[asdict(p) for p in route.provenance],
+        'joints':[{'id':j.id,'position':_vec3_dict(j.position),'position_ticks':list(point_ticks(j.position)),'confidence':j.confidence,'provenance':[_prov_dict(p) for p in j.provenance]} for j in route.joints],
+        'route_confidence':route.confidence,'route_provenance':[_prov_dict(p) for p in route.provenance],
         'requirements_id':route.requirements.id,
         'requirements_profile':route.requirements.profile,
         'centerline_radius_m':route.requirements.centerline_radius_m,
         'requirements_confidence':route.requirements.confidence,
-        'requirements_provenance':[asdict(p) for p in route.requirements.provenance],
+        'requirements_provenance':[_prov_dict(p) for p in route.requirements.provenance],
         'physical_outside_diameter_m':route.requirements.outside_diameter_m,
         'source_context_status':'unverified','clearance_status':'unverified','applied':False,
         'limitations':['One-way geometric centerline only; excludes leads, slack and installation allowances.',

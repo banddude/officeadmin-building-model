@@ -162,6 +162,7 @@ def _apply_admitted(parent, design_sha, request):
     _require(type(edits) is list and bool(edits), "nonempty edit list required")
     before = parent.to_dict()
     after = deepcopy(before)
+    before_indices: dict[str, dict[str, dict]] = {}
     touched = set()
     changed_fields = {}
     for edit in edits:
@@ -173,9 +174,12 @@ def _apply_admitted(parent, design_sha, request):
         _require(key not in touched, "duplicate entity edit")
         touched.add(key)
         refs = edit["evidence_ids"]
-        _require(type(refs) is list and bool(refs) and len(set(refs)) == len(refs)
-                 and set(refs) <= evidence_ids, "edit requires known unique field evidence")
-        old = _index(before, collection).get(identity)
+        ref_set = set(refs) if type(refs) is list else set()
+        _require(type(refs) is list and bool(refs) and len(ref_set) == len(refs)
+                 and ref_set <= evidence_ids, "edit requires known unique field evidence")
+        if collection not in before_indices:
+            before_indices[collection] = _index(before, collection)
+        old = before_indices[collection].get(identity)
         _require(edit["expected_sha256"] == (None if old is None else _sha(_json(old))),
                  "stale entity or unexpected new ID")
         new = deepcopy(edit["record"])
@@ -200,7 +204,7 @@ def _apply_admitted(parent, design_sha, request):
                 "source_kind": "as-built-field-edit", "source_id": request["transaction_id"],
                 "method": "supplied-quick-edit", "derivation": "user", "confidence": 1.0,
                 "scope_paths": scopes, "attributes": {"actor": request["actor"], "reason": request["reason"],
-                    "evidence": [item for item in evidence if item["id"] in refs]}})
+                    "evidence": [item for item in evidence if item["id"] in ref_set]}})
         rows = after.setdefault(collection, [])
         if old is None:
             rows.append(new)
@@ -235,16 +239,31 @@ def _check_affected_supports(before, after, touched):
     producers unchanged and refuse rather than guessing new hardware or letting
     unchanged support hashes preserve earlier installation confirmations.
     """
+    support_collections = frozenset({
+        "electrical_devices", "ports", "routes", "route_fittings", "electrical_boxes",
+        "raceway_selections", "fitting_selections", "fitting_interfaces", "conductors",
+    })
+    ignored_fact_keys = frozenset({"provenance", "confidence", "name", "attributes"})
+    before_indices: dict[str, dict[str, dict]] = {}
+    after_indices: dict[str, dict[str, dict]] = {}
+
+    def _cached(cache, document, col):
+        idx = cache.get(col)
+        if idx is None:
+            idx = _index(document, col)
+            cache[col] = idx
+        return idx
+
+    def facts(record):
+        return None if record is None else {key: value for key, value in record.items()
+            if key not in ignored_fact_keys}
+
     affected = set()
     for collection, identity in touched:
-        if collection not in {"electrical_devices", "ports", "routes", "route_fittings", "electrical_boxes",
-                              "raceway_selections", "fitting_selections", "fitting_interfaces", "conductors"}:
+        if collection not in support_collections:
             continue
-        old = _index(before, collection).get(identity)
-        new = _index(after, collection).get(identity)
-        def facts(record):
-            return None if record is None else {key: value for key, value in record.items()
-                if key not in {"provenance", "confidence", "name", "attributes"}}
+        old = _cached(before_indices, before, collection).get(identity)
+        new = _cached(after_indices, after, collection).get(identity)
         if facts(old) == facts(new):
             continue
         affected.add(identity)
@@ -254,8 +273,8 @@ def _check_affected_supports(before, after, touched):
                     affected.add(record["route_id"])
                 affected.update(record.get("route_ids", []))
                 if collection == "fitting_interfaces":
-                    for document in (before, after):
-                        selection = _index(document, "fitting_selections").get(record["selection_id"])
+                    for cache, document in ((before_indices, before), (after_indices, after)):
+                        selection = _cached(cache, document, "fitting_selections").get(record["selection_id"])
                         if selection is not None:
                             affected.add(selection["route_id"])
         if collection == "ports":
@@ -284,15 +303,21 @@ def _check_installed_assertions(model, assertions, evidence_ids):
     _require(type(assertions) is list, "installed_assertions must be a list")
     seen = set()
     document = model.to_dict()
+    allowed_collections = COLLECTIONS | {
+        "electrical_equipment", "support_components",
+        "support_assemblies", "structural_members", "assembly_components",
+    }
+    doc_indices: dict[str, dict[str, dict]] = {}
     for item in assertions:
         _object(item, ("collection", "id", "record_sha256", "evidence_ids"), "installed assertion")
         collection, identity = item["collection"], item["id"]
-        _require(collection in COLLECTIONS | {"electrical_equipment", "support_components",
-                 "support_assemblies", "structural_members", "assembly_components"},
+        _require(collection in allowed_collections,
                  "unsupported installed assertion collection")
         _require((collection, identity) not in seen, "duplicate installed assertion")
         seen.add((collection, identity))
-        record = _index(document, collection).get(identity)
+        if collection not in doc_indices:
+            doc_indices[collection] = _index(document, collection)
+        record = doc_indices[collection].get(identity)
         _require(record is not None and _sha(_json(record)) == item["record_sha256"],
                  "installed assertion must bind the exact revised canonical record")
         refs = item["evidence_ids"]
@@ -330,8 +355,8 @@ def _check_device_moves(before, after, touched, changed_fields):
         if new_owner is not None and old_devices[owner_id]["pose"]==new_owner["pose"]:
             _require(old_port["pose"]==new_port["pose"] and old_port["direction"]==new_port["direction"],
                      "independent device-owned port pose/direction edits require a supported rigid device move")
-    for identity, device in _index(before, "electrical_devices").items():
-        new = _index(after, "electrical_devices").get(identity)
+    for identity, device in old_devices.items():
+        new = new_devices.get(identity)
         if new is None or device["pose"] == new["pose"]:
             continue
         _require("pose" in changed_fields.get(("electrical_devices", identity), ()),
@@ -342,8 +367,8 @@ def _check_device_moves(before, after, touched, changed_fields):
                          (-old_rotation[0], -old_rotation[1], -old_rotation[2], old_rotation[3]))
         for port_id in owned:
             _require(("ports", port_id) in touched, "moved device requires explicit reconciliation for every owned port")
-            old_port = _index(before, "ports")[port_id]
-            new_port = _index(after, "ports").get(port_id)
+            old_port = old_ports[port_id]
+            new_port = new_ports.get(port_id)
             _require(new_port is not None and new_port["owner_id"] == identity,
                      "rigid device moves must retain owned port identities")
             offset = tuple(a-b for a, b in zip(vector(old_port["pose"]["position"]), vector(device["pose"]["position"])))
@@ -367,9 +392,11 @@ def _check_device_moves(before, after, touched, changed_fields):
 
 def _check_method_changes(before, after, touched, declarations):
     _require(type(declarations) is list, "method reconciliations must be a list")
-    changed = {identity for identity, old in _index(before, "routes").items()
-               if identity in _index(after, "routes") and
-               old["route_type"] != _index(after, "routes")[identity]["route_type"]}
+    before_routes = _index(before, "routes")
+    after_routes = _index(after, "routes")
+    changed = {identity for identity, old in before_routes.items()
+               if identity in after_routes and
+               old["route_type"] != after_routes[identity]["route_type"]}
     declared = set()
     for declaration in declarations:
         _object(declaration, ("route_id", "conductors", "route_fittings", "raceway_selections",
@@ -378,7 +405,7 @@ def _check_method_changes(before, after, touched, declarations):
         route_id = declaration["route_id"]
         _require(route_id in changed and route_id not in declared, "unexpected/duplicate method reconciliation")
         declared.add(route_id)
-        route = _index(after, "routes")[route_id]
+        route = after_routes[route_id]
         _require("segments" not in route, "physical-route product changes need a future canonical product contract")
         for collection in set(declaration) - {"route_id"}:
             def related(document):

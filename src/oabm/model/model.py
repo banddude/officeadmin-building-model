@@ -1222,12 +1222,29 @@ def _dataclass_field_names(cls: type) -> tuple[str, ...]:
     return tuple(item.name for item in fields(cls))
 
 
+_PRIMITIVE_ENCODE_TYPES = frozenset((str, int, float, bool, type(None)))
+
+
 def _encode(value: Any) -> Any:
     value_type = type(value)
-    if value_type is str or value_type is int or value_type is float or value_type is bool or value is None:
+    if value_type in _PRIMITIVE_ENCODE_TYPES:
         return value
-    if is_dataclass(value) and not isinstance(value, type):
-        encoded = {name: _encode(getattr(value, name)) for name in _dataclass_field_names(value_type)}
+    if value_type is Point3:
+        return {"x": value.x, "y": value.y, "z": value.z}
+    if value_type is tuple or value_type is list:
+        return [item if type(item) in _PRIMITIVE_ENCODE_TYPES else _encode(item) for item in value]
+    if value_type is dict:
+        return {
+            (key if type(key) is str else str(key)): (
+                item if type(item) in _PRIMITIVE_ENCODE_TYPES else _encode(item)
+            )
+            for key, item in value.items()
+        }
+    if hasattr(value_type, "__dataclass_fields__") and not isinstance(value, type):
+        encoded = {
+            name: (val if type(val := getattr(value, name)) in _PRIMITIVE_ENCODE_TYPES else _encode(val))
+            for name in _dataclass_field_names(value_type)
+        }
         if value_type is BuildingModel:
             sv = value.schema_version
             if sv != SITE_SCHEMA_VERSION:
@@ -1259,9 +1276,7 @@ def _encode(value: Any) -> Any:
         elif value_type is Wall and value.construction is None:
             encoded.pop("construction", None)
         return encoded
-    if isinstance(value, tuple):
-        return [_encode(item) for item in value]
-    if isinstance(value, list):
+    if isinstance(value, (tuple, list)):
         return [_encode(item) for item in value]
     if isinstance(value, dict):
         return {str(key): _encode(item) for key, item in value.items()}
@@ -1527,7 +1542,7 @@ def _dataclass_decode_spec(cls: type) -> tuple[frozenset[str], tuple[tuple[str, 
 
 
 def _decode_dataclass(cls: type[T], data: Mapping[str, Any]) -> T:
-    if not isinstance(data, Mapping):
+    if type(data) is not dict and not isinstance(data, Mapping):
         raise ContractError(f"{cls.__name__} must be an object")
     field_names, field_specs = _dataclass_decode_spec(cls)
     if not field_names.issuperset(data):

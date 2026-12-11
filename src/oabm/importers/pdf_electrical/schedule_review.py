@@ -156,10 +156,13 @@ def reviewed_schedule_rows(
     seen_review_ids: dict[str, dict] = {}
     for panel, panel_reviews in sorted(grouped.items()):
         membership[panel] = set()
-        records = sorted((r.to_dict() for r in panel_reviews), key=lambda r: json.dumps(r, sort_keys=True))
+        review_pairs = sorted(
+            ((r, r.to_dict()) for r in panel_reviews),
+            key=lambda pair: json.dumps(pair[1], sort_keys=True),
+        )
         diagnostics[panel] = []
         mapping_keys: set[str] = set()
-        for record in records:
+        for _, record in review_pairs:
             previous = seen_review_ids.setdefault(record["review_id"], record)
             if previous != record:
                 failures[panel] = "schedule_confirmation_conflict"
@@ -168,7 +171,7 @@ def reviewed_schedule_rows(
                                         if k not in {"review_id", "reviewer", "reviewed_at"}}, sort_keys=True))
         if len(mapping_keys) != 1:
             failures[panel] = "schedule_confirmation_conflict"
-        for review, record in sorted(zip(panel_reviews, (r.to_dict() for r in panel_reviews)), key=lambda pair: json.dumps(pair[1], sort_keys=True)):
+        for review, record in review_pairs:
             reason = failures.get(panel)
             if reason is None and (review.source_id != document.source_id or review.source_fingerprint != fingerprint):
                 reason = "schedule_confirmation_source_mismatch"

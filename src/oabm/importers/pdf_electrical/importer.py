@@ -1977,78 +1977,98 @@ def _panel_schedule_circuits(
 
     # Only a two-column source grid can validate rows. A single-column notes
     # box can carry the same words and numbers, so it stays present/unconfirmed.
-    rectangles: list[tuple[PdfVectorPathObservation, float, float, float, float]] = []
+    rectangles_by_page: dict[int, list[tuple[PdfVectorPathObservation, float, float, float, float]]] = {}
+    vertical_lines_by_page: dict[int, list[tuple[float, float, float]]] = {}
     for vector in vectors:
-        if not vector.closed or len(vector.points_pt) != 4:
-            continue
-        xs = {point[0] for point in vector.points_pt}
-        ys = {point[1] for point in vector.points_pt}
-        if len(xs) != 2 or len(ys) != 2:
-            continue
-        if set(vector.points_pt) != {(x, y) for x in xs for y in ys}:
-            continue
-        rectangles.append((vector, min(xs), min(ys), max(xs), max(ys)))
+        if vector.closed and len(vector.points_pt) == 4:
+            xs = {point[0] for point in vector.points_pt}
+            ys = {point[1] for point in vector.points_pt}
+            if len(xs) == 2 and len(ys) == 2 and set(vector.points_pt) == {(x, y) for x in xs for y in ys}:
+                rectangles_by_page.setdefault(vector.page, []).append(
+                    (vector, min(xs), min(ys), max(xs), max(ys))
+                )
+        elif not vector.closed and len(vector.points_pt) == 2:
+            p0, p1 = vector.points_pt
+            if p0[0] == p1[0]:
+                y_lo, y_hi = (p0[1], p1[1]) if p0[1] <= p1[1] else (p1[1], p0[1])
+                vertical_lines_by_page.setdefault(vector.page, []).append((p0[0], y_lo, y_hi))
+    texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for t in texts:
+        texts_by_page.setdefault(t.page, []).append(t)
 
     for heading, panel_tag in headings:
+        page_rects = rectangles_by_page.get(heading.page, ())
+        if not page_rects:
+            continue
+        page_texts = texts_by_page.get(heading.page, ())
+        page_vlines = vertical_lines_by_page.get(heading.page, ())
         candidate_tables: list[
             tuple[float, tuple[tuple[PdfTextObservation, int], ...]]
         ] = []
-        for frame, left, bottom, right, top in rectangles:
-            if not (frame.page == heading.page and left < heading.x_pt < right and bottom < heading.y_pt < top):
+        for frame, left, bottom, right, top in page_rects:
+            if not (left < heading.x_pt < right and bottom < heading.y_pt < top):
                 continue
             titles = [
                 (cell, cell_bottom)
-                for cell, x0, cell_bottom, x1, cell_top in rectangles
-                if cell.page == heading.page and cell.element_id != frame.element_id
+                for cell, x0, cell_bottom, x1, cell_top in page_rects
+                if cell.element_id != frame.element_id
                 and (x0, x1, cell_top) == (left, right, top)
                 and cell_bottom < heading.y_pt < cell_top
-                and not any(t.page == heading.page and t.element_id != heading.element_id
+                and not any(t.element_id != heading.element_id
                             and x0 < t.x_pt < x1 and cell_bottom < t.y_pt < cell_top
-                            for t in texts)
+                            for t in page_texts)
             ]
             if len(titles) != 1:
                 continue
             title_bottom = titles[0][1]
+            y_pair = (bottom, title_bottom) if bottom <= title_bottom else (title_bottom, bottom)
             dividers = {
-                line.points_pt[0][0]
-                for line in vectors
-                if line.page == heading.page and not line.closed and len(line.points_pt) == 2
-                and line.points_pt[0][0] == line.points_pt[1][0]
-                and {line.points_pt[0][1], line.points_pt[1][1]} == {bottom, title_bottom}
-                and left < line.points_pt[0][0] < right
+                vx
+                for vx, y_lo, y_hi in page_vlines
+                if (y_lo, y_hi) == y_pair and left < vx < right
             }
             if len(dividers) != 1:
                 continue
             divider = next(iter(dividers))
 
             def cell_text(x0: float, y0: float, x1: float, y1: float) -> list[PdfTextObservation]:
-                return [t for t in texts if t.page == heading.page
-                        and x0 < t.x_pt < x1 and y0 < t.y_pt < y1]
+                return [t for t in page_texts
+                        if x0 < t.x_pt < x1 and y0 < t.y_pt < y1]
 
-            headers = [
-                (a, b, y0)
-                for a, ax0, y0, ax1, y1 in rectangles
-                for b, bx0, by0, bx1, by1 in rectangles
-                if a.page == heading.page and b.page == heading.page
-                and (ax0, ax1, bx0, bx1) == (left, divider, divider, right)
-                and (y0, y1) == (by0, by1) and y1 == title_bottom and y0 > bottom
-                and len(cell_text(ax0, y0, ax1, y1)) == 1
-                and len(cell_text(bx0, y0, bx1, y1)) == 1
-                and _SCHEDULE_CIRCUIT_COLUMN_RE.fullmatch(cell_text(ax0, y0, ax1, y1)[0].text)
-                and _SCHEDULE_LOAD_COLUMN_RE.fullmatch(cell_text(bx0, y0, bx1, y1)[0].text)
-            ]
+            left_by_y1: dict[float, list[tuple[PdfVectorPathObservation, float]]] = {}
+            right_by_span: dict[tuple[float, float], list[PdfVectorPathObservation]] = {}
+            for rect, rx0, ry0, rx1, ry1 in page_rects:
+                if rx0 == left and rx1 == divider:
+                    left_by_y1.setdefault(ry1, []).append((rect, ry0))
+                elif rx0 == divider and rx1 == right:
+                    right_by_span.setdefault((ry0, ry1), []).append(rect)
+
+            headers = []
+            for a, y0 in left_by_y1.get(title_bottom, ()):
+                if not (y0 > bottom):
+                    continue
+                b_matches = right_by_span.get((y0, title_bottom))
+                if not b_matches:
+                    continue
+                left_texts = cell_text(left, y0, divider, title_bottom)
+                if len(left_texts) != 1 or not _SCHEDULE_CIRCUIT_COLUMN_RE.fullmatch(left_texts[0].text):
+                    continue
+                right_texts = cell_text(divider, y0, right, title_bottom)
+                if len(right_texts) != 1 or not _SCHEDULE_LOAD_COLUMN_RE.fullmatch(right_texts[0].text):
+                    continue
+                for b in b_matches:
+                    headers.append((a, b, y0))
             if len(headers) != 1:
                 continue
             edge = headers[0][2]
             parsed_rows: list[tuple[PdfTextObservation, int]] = []
             while True:
-                touching = [(a, b, y0)
-                    for a, ax0, y0, ax1, y1 in rectangles
-                    for b, bx0, by0, bx1, by1 in rectangles
-                    if a.page == heading.page and b.page == heading.page
-                    and (ax0, ax1, bx0, bx1) == (left, divider, divider, right)
-                    and (y0, y1) == (by0, by1) and y1 == edge
-                    and bottom <= y0 < edge]
+                touching = [
+                    (a, b, y0)
+                    for a, y0 in left_by_y1.get(edge, ())
+                    if bottom <= y0 < edge
+                    for b in right_by_span.get((y0, edge), ())
+                ]
                 if len(touching) != 1:
                     break
                 row_bottom = touching[0][2]

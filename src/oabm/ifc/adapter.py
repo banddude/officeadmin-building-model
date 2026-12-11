@@ -1993,9 +1993,15 @@ def _add_canonical_pset(
     # Version follows the model header, including every child property set.
     version = payload.get("schema_version")
     if version is None:
-        projects = ifc.by_type("IfcProject")
-        header_properties = _property_set(projects[0], CANONICAL_PSET) if projects else None
-        version = header_properties.get("SchemaVersion", SCHEMA_VERSION) if header_properties else SCHEMA_VERSION
+        version = getattr(ifc, "_oabm_schema_version", None)
+        if version is None:
+            projects = ifc.by_type("IfcProject")
+            header_properties = _property_set(projects[0], CANONICAL_PSET) if projects else None
+            version = header_properties.get("SchemaVersion", SCHEMA_VERSION) if header_properties else SCHEMA_VERSION
+            if header_properties is not None:
+                ifc._oabm_schema_version = version
+    elif kind == "building_model" or product.is_a("IfcProject"):
+        ifc._oabm_schema_version = version
     if kind == "electrical_box":
         visible_properties.update(
             CatalogId=payload["product"]["catalog_id"], CatalogRevision=payload["product"]["catalog_revision"],

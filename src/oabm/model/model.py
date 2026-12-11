@@ -1230,33 +1230,51 @@ def _port_matches_route_tangent(route: Route, port: Port, tolerance_m: float,
     return False
 
 
-@lru_cache(maxsize=256)
-def _dataclass_field_names(cls: type) -> tuple[str, ...]:
-    return tuple(item.name for item in fields(cls))
-
-
+_CACHE_MISS = object()
+_DATACLASS_FIELD_NAMES_CACHE: dict[type, tuple[str, ...] | None] = {}
 _PRIMITIVE_ENCODE_TYPES = frozenset((str, int, float, bool, type(None)))
 
 
-def _encode(value: Any) -> Any:
+def _dataclass_field_names(cls: type) -> tuple[str, ...]:
+    cached = _DATACLASS_FIELD_NAMES_CACHE.get(cls, _CACHE_MISS)
+    if cached is not _CACHE_MISS and cached is not None:
+        return cached
+    names = tuple(item.name for item in fields(cls))
+    _DATACLASS_FIELD_NAMES_CACHE[cls] = names
+    return names
+
+
+def _encode(
+    value: Any,
+    _primitives: frozenset[type] = _PRIMITIVE_ENCODE_TYPES,
+    _dc_cache: dict[type, tuple[str, ...] | None] = _DATACLASS_FIELD_NAMES_CACHE,
+    _miss: object = _CACHE_MISS,
+) -> Any:
     value_type = type(value)
-    if value_type in _PRIMITIVE_ENCODE_TYPES:
+    if value_type in _primitives:
         return value
     if value_type is Point3:
         return {"x": value.x, "y": value.y, "z": value.z}
     if value_type is tuple or value_type is list:
-        return [item if type(item) in _PRIMITIVE_ENCODE_TYPES else _encode(item) for item in value]
+        return [item if type(item) in _primitives else _encode(item) for item in value]
     if value_type is dict:
         return {
             (key if type(key) is str else str(key)): (
-                item if type(item) in _PRIMITIVE_ENCODE_TYPES else _encode(item)
+                item if type(item) in _primitives else _encode(item)
             )
             for key, item in value.items()
         }
-    if hasattr(value_type, "__dataclass_fields__") and not isinstance(value, type):
+    field_names = _dc_cache.get(value_type, _miss)
+    if field_names is _miss:
+        if hasattr(value_type, "__dataclass_fields__") and not issubclass(value_type, type):
+            field_names = tuple(item.name for item in fields(value_type))
+        else:
+            field_names = None
+        _dc_cache[value_type] = field_names
+    if field_names is not None:
         encoded = {
-            name: (val if type(val := getattr(value, name)) in _PRIMITIVE_ENCODE_TYPES else _encode(val))
-            for name in _dataclass_field_names(value_type)
+            name: (val if type(val := getattr(value, name)) in _primitives else _encode(val))
+            for name in field_names
         }
         if value_type is BuildingModel:
             sv = value.schema_version
@@ -1456,6 +1474,40 @@ def _value_decoder(tp: Any):
         candidate_decoders = tuple(_value_decoder(c) for c in args if c is not type(None))
         if allows_none and len(candidate_decoders) == 1:
             inner = candidate_decoders[0]
+            if inner is _decode_str:
+                def _decode_optional_str(value: Any) -> str | None:
+                    if value is None or type(value) is str:
+                        return value
+                    if isinstance(value, str):
+                        return value
+                    raise ContractError("value does not match any allowed type: expected string")
+                return _decode_optional_str
+            if inner is _decode_float:
+                def _decode_optional_float(value: Any) -> float | None:
+                    if value is None:
+                        return None
+                    if type(value) is float and math.isfinite(value):
+                        return value
+                    try:
+                        return _decode_float(value)
+                    except (ContractError, TypeError, ValueError) as exc:
+                        raise ContractError("value does not match any allowed type: " + str(exc)) from exc
+                return _decode_optional_float
+            if inner is _decode_int:
+                def _decode_optional_int(value: Any) -> int | None:
+                    if value is None or type(value) is int:
+                        return value
+                    try:
+                        return _decode_int(value)
+                    except (ContractError, TypeError, ValueError) as exc:
+                        raise ContractError("value does not match any allowed type: " + str(exc)) from exc
+                return _decode_optional_int
+            if inner is _decode_bool:
+                def _decode_optional_bool(value: Any) -> bool | None:
+                    if value is None or type(value) is bool:
+                        return value
+                    raise ContractError("value does not match any allowed type: expected boolean")
+                return _decode_optional_bool
 
             def _decode_optional(value: Any, _inner=inner) -> Any:
                 if value is None:
@@ -1483,9 +1535,17 @@ def _value_decoder(tp: Any):
     if origin is tuple:
         if len(args) == 2 and args[1] is Ellipsis:
             item_decoder = _value_decoder(args[0])
+            if item_decoder is _decode_str:
+                def _decode_str_tuple(value: Any) -> tuple[str, ...]:
+                    if type(value) is not list and not isinstance(value, list):
+                        raise ContractError("tuple fields serialize as JSON arrays")
+                    if all(type(item) is str for item in value):
+                        return tuple(value)
+                    return tuple(_decode_str(item) for item in value)
+                return _decode_str_tuple
 
             def _decode_var_tuple(value: Any, _item_decoder=item_decoder) -> tuple[Any, ...]:
-                if not isinstance(value, list):
+                if type(value) is not list and not isinstance(value, list):
                     raise ContractError("tuple fields serialize as JSON arrays")
                 return tuple(_item_decoder(item) for item in value)
 
@@ -1526,8 +1586,26 @@ def _value_decoder(tp: Any):
     return _decode_passthrough
 
 
-@lru_cache(maxsize=256)
-def _dataclass_decode_spec(cls: type) -> tuple[frozenset[str], tuple[tuple[str, bool, bool, bool, Any, Any], ...]]:
+_DATACLASS_DECODE_SPEC_CACHE: dict[
+    type,
+    tuple[
+        frozenset[str],
+        tuple[tuple[str, bool, Any], ...],
+        tuple[tuple[str, bool, Any], ...],
+    ],
+] = {}
+
+
+def _dataclass_decode_spec(
+    cls: type,
+) -> tuple[
+    frozenset[str],
+    tuple[tuple[str, bool, Any], ...],
+    tuple[tuple[str, bool, Any], ...],
+]:
+    cached = _DATACLASS_DECODE_SPEC_CACHE.get(cls)
+    if cached is not None:
+        return cached
     cls_fields = fields(cls)
     hints = get_type_hints(cls)
     field_names = frozenset(item.name for item in cls_fields)
@@ -1540,41 +1618,76 @@ def _dataclass_decode_spec(cls: type) -> tuple[frozenset[str], tuple[tuple[str, 
         PhysicalRoutingObjective,
     )
     in_strict_tags = cls in strict_tags
-    field_specs = tuple(
+    non_init_specs = tuple(
+        (item.name, item.name == "kind" or in_strict_tags, item.default)
+        for item in cls_fields
+        if not item.init
+    )
+    init_specs = tuple(
         (
             item.name,
-            item.init,
             item.default is MISSING and item.default_factory is MISSING,
-            item.name == "kind" or in_strict_tags,
-            item.default,
             _value_decoder(hints.get(item.name, item.type)),
         )
         for item in cls_fields
+        if item.init
     )
-    return field_names, field_specs
+    result = (field_names, non_init_specs, init_specs)
+    _DATACLASS_DECODE_SPEC_CACHE[cls] = result
+    return result
 
 
-def _decode_dataclass(cls: type[T], data: Mapping[str, Any]) -> T:
+def _decode_dataclass(
+    cls: type[T],
+    data: Mapping[str, Any],
+    _spec_cache: dict[type, Any] = _DATACLASS_DECODE_SPEC_CACHE,
+    _miss: object = _CACHE_MISS,
+    _d_str: Any = _decode_str,
+    _d_float: Any = _decode_float,
+    _d_int: Any = _decode_int,
+    _d_bool: Any = _decode_bool,
+    _d_pass: Any = _decode_passthrough,
+    _isfinite: Any = math.isfinite,
+) -> T:
     if type(data) is not dict and not isinstance(data, Mapping):
         raise ContractError(f"{cls.__name__} must be an object")
-    field_names, field_specs = _dataclass_decode_spec(cls)
+    spec = _spec_cache.get(cls)
+    if spec is None:
+        spec = _dataclass_decode_spec(cls)
+    field_names, non_init_specs, init_specs = spec
     if not field_names.issuperset(data):
         unknown = set(data) - field_names
         raise ContractError(f"{cls.__name__} has unknown field(s): {', '.join(sorted(unknown))}")
-    kwargs: dict[str, Any] = {}
-    for name, is_init, is_required, is_strict_tag, default_val, decoder in field_specs:
-        if not is_init:
-            if is_strict_tag and name not in data:
-                raise ContractError(f"{cls.__name__} is missing required discriminator {name!r}")
-            if name in data and data[name] != default_val:
+    data_get = data.get
+    if non_init_specs:
+        for name, is_strict_tag, default_val in non_init_specs:
+            val = data_get(name, _miss)
+            if val is _miss:
+                if is_strict_tag:
+                    raise ContractError(f"{cls.__name__} is missing required discriminator {name!r}")
+            elif val != default_val:
                 raise ContractError(
                     f"{cls.__name__}.{name} must equal {default_val!r}"
                 )
+    kwargs: dict[str, Any] = {}
+    for name, is_required, decoder in init_specs:
+        val = data_get(name, _miss)
+        if val is _miss:
+            if is_required:
+                raise ContractError(f"{cls.__name__} is missing required field {name!r}")
             continue
-        if name in data:
-            kwargs[name] = decoder(data[name])
-        elif is_required:
-            raise ContractError(f"{cls.__name__} is missing required field {name!r}")
+        if decoder is _d_str:
+            kwargs[name] = val if type(val) is str else _d_str(val)
+        elif decoder is _d_float:
+            kwargs[name] = val if (type(val) is float and _isfinite(val)) else _d_float(val)
+        elif decoder is _d_int:
+            kwargs[name] = val if type(val) is int else _d_int(val)
+        elif decoder is _d_bool:
+            kwargs[name] = val if type(val) is bool else _d_bool(val)
+        elif decoder is _d_pass:
+            kwargs[name] = val
+        else:
+            kwargs[name] = decoder(val)
     try:
         return cls(**kwargs)
     except ContractError:

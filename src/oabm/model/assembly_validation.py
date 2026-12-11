@@ -23,11 +23,15 @@ from .common import Box3D, ContractError, Point3, Quaternion, Vector3, _distance
 from .entities import Ceiling, Opening, Slab, Wall
 
 
+_PORTABLE_PASSTHROUGH_TYPES = frozenset((str, float, bool, type(None)))
+_PORTABLE_VEC3_TYPES = frozenset((Point3, Vector3))
+
+
 @lru_cache(maxsize=256)
-def _portable_field_plan(cls: type) -> tuple[tuple[str, bool, bool], ...]:
+def _portable_field_plan(cls: type) -> tuple[tuple[str, str | None, bool], ...]:
     hints = get_type_hints(cls)
     is_resolved_param = cls.__name__ == "ResolvedParameter"
-    plan: list[tuple[str, bool, bool]] = []
+    plan: list[tuple[str, str | None, bool]] = []
     for item in fields(cls):
         hint = hints.get(item.name)
         origin = get_origin(hint)
@@ -36,29 +40,57 @@ def _portable_field_plan(cls: type) -> tuple[tuple[str, bool, bool], ...]:
             hint is float
             or (origin in (types.UnionType,) and float in args and int not in args)
         )
-        plan.append((item.name, expected_float, is_resolved_param and item.name == "value"))
+        plan.append((item.name, "float" if expected_float else None, is_resolved_param and item.name == "value"))
     return tuple(plan)
 
 
 def _portable(value: Any, *, numeric_hint: str | None = None) -> Any:
     value_type = type(value)
-    if value_type is str or value_type is float or value_type is bool or value is None:
+    if value_type in _PORTABLE_PASSTHROUGH_TYPES:
         return value
     if value_type is int:
         return float(value) if numeric_hint == "float" else value
-    if numeric_hint == "float" and isinstance(value, int) and not isinstance(value, bool):
-        value=float(value)
-    if is_dataclass(value) and not isinstance(value, type):
-        output={}
-        for name, expected_float, is_rp_value in _portable_field_plan(type(value)):
-            child=getattr(value, name)
-            if is_rp_value:
-                expected_float=value.value_kind in {"length","angle"}
-            output[name]=_portable(child,numeric_hint="float" if expected_float else None)
-        return output
-    if isinstance(value, tuple):
+    if value_type in _PORTABLE_VEC3_TYPES:
+        x = value.x
+        y = value.y
+        z = value.z
+        return {
+            "x": float(x) if type(x) is int else x,
+            "y": float(y) if type(y) is int else y,
+            "z": float(z) if type(z) is int else z,
+        }
+    if value_type is Quaternion:
+        w = value.w
+        x = value.x
+        y = value.y
+        z = value.z
+        return {
+            "w": float(w) if type(w) is int else w,
+            "x": float(x) if type(x) is int else x,
+            "y": float(y) if type(y) is int else y,
+            "z": float(z) if type(z) is int else z,
+        }
+    if value_type is tuple or value_type is list:
         return [_portable(item) for item in value]
-    if isinstance(value, list):
+    if value_type is dict:
+        return {str(key): _portable(item) for key, item in value.items()}
+    if value_type is not type and hasattr(value_type, "__dataclass_fields__"):
+        output = {}
+        for name, field_hint, is_rp_value in _portable_field_plan(value_type):
+            child = getattr(value, name)
+            if is_rp_value:
+                field_hint = "float" if value.value_kind in {"length", "angle"} else None
+            child_type = type(child)
+            if child_type in _PORTABLE_PASSTHROUGH_TYPES:
+                output[name] = child
+            elif child_type is int:
+                output[name] = float(child) if field_hint == "float" else child
+            else:
+                output[name] = _portable(child, numeric_hint=field_hint)
+        return output
+    if numeric_hint == "float" and isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (tuple, list)):
         return [_portable(item) for item in value]
     if isinstance(value, dict):
         return {str(key): _portable(item) for key, item in value.items()}
@@ -105,9 +137,10 @@ def assembly_input_source_records(model: Any, assembly: BuildingAssembly) -> tup
     return tuple(source_objects[key] for key in sorted(source_objects))
 
 
-def compute_assembly_input_digest(model: Any, assembly: BuildingAssembly) -> str:
-    """Digest exact current source records, including provenance, plus frozen choices."""
-    source_objects={item.id:item for item in assembly_input_source_records(model,assembly)}
+def _compute_assembly_input_digest_from_sources(
+    assembly: BuildingAssembly,
+    source_objects: dict[str, Any],
+) -> str:
     snapshot={
         "assembly_id": assembly.id,
         "assembly_kind": assembly.assembly_kind,
@@ -127,6 +160,12 @@ def compute_assembly_input_digest(model: Any, assembly: BuildingAssembly) -> str
         "source_objects": {key:source_objects[key] for key in sorted(source_objects)},
     }
     return _digest("oabm-building-assembly-input-v1.6",snapshot)
+
+
+def compute_assembly_input_digest(model: Any, assembly: BuildingAssembly) -> str:
+    """Digest exact current source records, including provenance, plus frozen choices."""
+    source_objects={item.id:item for item in assembly_input_source_records(model,assembly)}
+    return _compute_assembly_input_digest_from_sources(assembly, source_objects)
 
 
 def compute_assembly_output_digest(components: tuple[AssemblyComponent, ...]) -> str:
@@ -884,6 +923,13 @@ def validate_building_assemblies(model: Any) -> None:
     levels={row.id:row for row in model.levels}
     walls={row.id:row for row in model.walls}; ceilings={row.id:row for row in model.ceilings}
     openings={row.id:row for row in model.openings}; slabs={row.id:row for row in model.slabs}
+    openings_by_host: dict[str, list[Opening]] = {}
+    for row in model.openings:
+        openings_by_host.setdefault(row.host_id, []).append(row)
+    sorted_openings_by_host = {
+        hid: tuple(sorted(rows, key=lambda row: row.id))
+        for hid, rows in openings_by_host.items()
+    }
     assembly_by_id={row.id:row for row in assemblies}; component_by_id={row.id:row for row in components}
     host_claims=set(); claimed_components=set()
     for assembly in assemblies:
@@ -946,7 +992,7 @@ def validate_building_assemblies(model: Any) -> None:
         if assembly.assembly_kind=="wall":
             length,base_z=_validate_wall_frame(assembly,host)
             _wall_stack_depth(assembly,host)
-            host_openings=tuple(sorted((row for row in model.openings if row.host_id==host.id),key=lambda row:row.id))
+            host_openings=sorted_openings_by_host.get(host.id, ())
             _validate_wall_openings(assembly,host,host_openings,length,base_z)
             _validate_wall_components(assembly,host,tuple(owned),length,base_z,host_openings)
         elif assembly.assembly_kind=="opening_insert":
@@ -964,7 +1010,22 @@ def validate_building_assemblies(model: Any) -> None:
             elif sum(row.component_kind=="deck_panel" for row in owned)!=1:
                 raise ContractError("generated suspended-ceiling deck must have one physical identity")
             _validate_ceiling_child_bounds(host,deck,tuple(owned),deck_component)
-        expected_input=compute_assembly_input_digest(model,assembly)
+        source_objects: dict[str, Any] = {}
+        if assembly.assembly_kind == "wall":
+            source_objects[host.id] = host
+            source_objects[host.level_id] = levels[host.level_id]
+            for opening in sorted_openings_by_host.get(host.id, ()):
+                source_objects[opening.id] = opening
+        elif assembly.assembly_kind == "opening_insert":
+            source_objects[host.id] = host
+            source_objects[parent.id] = parent
+            source_objects[parent.level_id] = levels[parent.level_id]
+        else:
+            source_objects[host.id] = host
+            source_objects[host.level_id] = levels[host.level_id]
+            if assembly.deck_id in slabs:
+                source_objects[assembly.deck_id] = slabs[assembly.deck_id]
+        expected_input=_compute_assembly_input_digest_from_sources(assembly, source_objects)
         expected_output=compute_assembly_output_digest(tuple(owned))
         if assembly.input_digest!=expected_input:
             raise ContractError(f"{assembly.id} input_digest is stale for host facts/preset parameters")
@@ -974,11 +1035,13 @@ def validate_building_assemblies(model: Any) -> None:
         raise ContractError("every assembly component must have exactly one owning assignment")
     # The 1.4 structural-member representation remains a separate physical identity.
     # Conservative AABB overlap is unresolved; do not infer equivalence or delete either.
-    for component in components:
-        component_bounds=_aabb(component_world_points(component))
-        for member in model.structural_members:
-            if _bounds_overlap(component_bounds,member.axis_aligned_bounds()):
-                raise ContractError(f"member_overlap_unresolved: {component.id} overlaps unowned {member.id}")
+    if model.structural_members:
+        member_bounds=[(member.id, member.axis_aligned_bounds()) for member in model.structural_members]
+        for component in components:
+            component_bounds=_aabb(component_world_points(component))
+            for member_id, mbounds in member_bounds:
+                if _bounds_overlap(component_bounds,mbounds):
+                    raise ContractError(f"member_overlap_unresolved: {component.id} overlaps unowned {member_id}")
     _validate_hanger_attachments(model,assembly_by_id,component_by_id,slabs)
 
 

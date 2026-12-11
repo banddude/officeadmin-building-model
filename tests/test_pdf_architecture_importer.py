@@ -3220,3 +3220,26 @@ def test_dimension_marker_directions_are_computed_once_per_source_segment(monkey
     assert module._dimension_marker_evidence_ids(list(reversed(lines)),transform) == result
     assert len(calls) <= len(lines)
     assert len(distances) <= 40 * 40 * 2
+
+
+def test_room_label_rejection_handles_faux_bold_and_drawing_callouts() -> None:
+    """Double-struck CAD faux-bold title headers and generic callouts are rejected."""
+    from oabm.importers.pdf_architecture.importer import _room_label_rejection_reason
+
+    for text in (
+        "DDaattee",
+        "DDeessccrriippttiioonn",
+        "SShheeeett",
+        "NORTH",
+        "PLAN",
+        "ARCHITECTURE",
+        "NEW WALLS",
+        "EXISTING WALLS",
+        "V I F",
+        "V.I.F.",
+        "SAMPLE DESIGN LLC",
+    ):
+        assert _room_label_rejection_reason(text) == "title_block_string", text
+
+    for room_name in ("OFFICE", "CORRIDOR", "BOOKKEEPING", "STAFF LOUNGE"):
+        assert _room_label_rejection_reason(room_name) is None, room_name

@@ -5104,7 +5104,6 @@ def _cluster_small_vector_glyphs(
         max_cell_y = math.floor(
             (second_bbox[3] + _GLYPH_CLUSTER_GAP_PT) / cell_size
         )
-        s_x0, s_y0, s_x1, s_y1 = second_bbox
         second_root = find(second_index)
         page = second.page
         seen_indexes: set[int] = set()
@@ -5120,30 +5119,14 @@ def _cluster_small_vector_glyphs(
                     first_root = find(first_index)
                     if first_root == second_root:
                         continue
-                    f_x0, f_y0, f_x1, f_y1 = small[first_index][1]
-                    max_x = f_x1 if f_x1 > s_x1 else s_x1
-                    min_x = f_x0 if f_x0 < s_x0 else s_x0
-                    if max_x - min_x > max_extent_pt:
+                    first_bbox = small[first_index][1]
+                    combined = _bbox_union(first_bbox, second_bbox)
+                    if (
+                        combined[2] - combined[0] > max_extent_pt
+                        or combined[3] - combined[1] > max_extent_pt
+                    ):
                         continue
-                    max_y = f_y1 if f_y1 > s_y1 else s_y1
-                    min_y = f_y0 if f_y0 < s_y0 else s_y0
-                    if max_y - min_y > max_extent_pt:
-                        continue
-                    dx = 0.0
-                    if f_x1 < s_x0:
-                        dx = s_x0 - f_x1
-                    elif s_x1 < f_x0:
-                        dx = f_x0 - s_x1
-                    if dx > _GLYPH_CLUSTER_GAP_PT:
-                        continue
-                    dy = 0.0
-                    if f_y1 < s_y0:
-                        dy = s_y0 - f_y1
-                    elif s_y1 < f_y0:
-                        dy = f_y0 - s_y1
-                    if dy > _GLYPH_CLUSTER_GAP_PT:
-                        continue
-                    if math.hypot(dx, dy) <= _GLYPH_CLUSTER_GAP_PT:
+                    if _bbox_gap_pt(first_bbox, second_bbox) <= _GLYPH_CLUSTER_GAP_PT:
                         if first_root < second_root:
                             parent[second_root] = first_root
                             second_root = first_root

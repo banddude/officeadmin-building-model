@@ -1642,6 +1642,12 @@ def test_room_label_candidate_matrix_rejects_noise_and_keeps_room_names() -> Non
     assert _room_label_rejection_reason("' -") == "dimension_string"
     assert _room_label_rejection_reason(". 00") == "dimension_string"
     assert _room_label_rejection_reason("1 0") == "dimension_string"
+    assert _room_label_rejection_reason("Dimension Plan") == "title_block_string"
+    assert _room_label_rejection_reason("Revisions") == "title_block_string"
+    assert _room_label_rejection_reason("As indicated") == "title_block_string"
+    assert _room_label_rejection_reason("FOR CONSTRUCTION") == "title_block_string"
+    assert _room_label_rejection_reason("05/12/2024") == "title_block_string"
+    assert _room_label_rejection_reason("CONFIDENTIAL DRAWING") == "title_block_string"
     assert _room_label_rejection_reason("STUDIO") is None
     assert _room_label_rejection_reason("(E) LOBBY") is None
     assert _room_label_rejection_reason("214") is None

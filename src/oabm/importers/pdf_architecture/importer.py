@@ -131,12 +131,23 @@ _KEYNOTE_RE = re.compile(
     re.IGNORECASE,
 )
 _TITLE_BLOCK_PATTERNS = (
-    re.compile(r"\bFLOOR\s+PLAN\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:FLOOR|DIMENSION|PARTITION|FINISH|DEMOLITION|"
+        r"REFLECTED\s+CEILING|LIFE\s+SAFETY|ENLARGED|KEY|SITE|ROOF|CODE)\s+PLAN\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"^SCALE\b", re.IGNORECASE),
     re.compile(r"^(?:LEVEL|ELEVATION)\s*:", re.IGNORECASE),
     re.compile(
         r"^(?:SHEET|DRAWING|PROJECT|TITLE|DATE|DRAWN(?:\s+BY)?|"
-        r"CHECKED(?:\s+BY)?|REVISION|REV|ISSUE)\b",
+        r"CHECKED(?:\s+BY)?|REVISIONS?|REV|ISSUE|AUTHOR|AS\s+INDICATED|"
+        r"DRAFT\s*:?|CONSTRUCTION\s+DOC(?:S|UMENTS)?|PERMIT\s+SET|"
+        r"(?:NOT\s+)?FOR\s+(?:PERMIT|CONST(?:RUCTION)?))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\d{1,2}/\d{1,2}/\d{2,4}\b"),
+    re.compile(
+        r"\b(?:CONFIDENTIAL|INTELLECTUAL\s+PROP(?:ERTY)?|COPYRIGHT|REPRODUCTION)\b",
         re.IGNORECASE,
     ),
 )

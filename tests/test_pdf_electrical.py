@@ -8022,3 +8022,37 @@ def test_rejected_heading_word_boundary_and_notes_above_legend_heading() -> None
         require_legend_title=True,
     )
     assert rejected_found is None
+
+
+def test_default_symbol_rules_plural_lighting_and_exit_signage() -> None:
+    """Plural lighting fixture labels resolve to luminaire, and exit signage resolves to exit_sign."""
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _classify_semantic_text,
+    )
+
+    for label in (
+        "2X4 LED TROFFERS",
+        "EMERGENCY LIGHTS",
+        "WALL SCONCES",
+        "RECESSED DOWNLIGHTS",
+        "LED LUMINAIRES",
+        "SURFACE LIGHT FIXTURES",
+        "EXTERIOR FLOODLIGHTS",
+    ):
+        classification, _ = _classify_semantic_text(
+            label, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.08
+        )
+        assert classification is not None, f"expected classification for {label!r}"
+        assert classification[:2] == ("device", "luminaire"), f"got {classification} for {label!r}"
+
+    for label in (
+        "EXIT SIGN",
+        "DUAL-FACE EXIT SIGNS",
+        "COMBO EXIT SIGNAGE AND EGRESS LIGHTS",
+    ):
+        classification, _ = _classify_semantic_text(
+            label, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.08
+        )
+        assert classification is not None, f"expected classification for {label!r}"
+        assert classification[:2] == ("device", "exit_sign"), f"got {classification} for {label!r}"

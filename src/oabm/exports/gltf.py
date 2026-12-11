@@ -1032,16 +1032,50 @@ def _build_document(
                      for route in model.routes if route.id in bend_radii}
     from .physical_routes import physical_route_mesh, MAX_VERTICES
     physical_vertices = 0
+    model_dict: dict[str, Any] | None = None
+    if model.schema_version in (
+        PHYSICAL_SCHEMA_VERSIONS | RACEWAY_SCHEMA_VERSIONS | SUPPORT_SCHEMA_VERSIONS | FITTING_SCHEMA_VERSIONS
+    ):
+        model_dict = model.to_dict()
+    conductors_by_route: dict[str, list[dict[str, Any]]] = {}
+    for conductor in sorted(model.conductors, key=lambda item: item.id):
+        entry = {
+            "id": conductor.id,
+            "role": conductor.role,
+            **({"size": conductor.size} if conductor.size else {}),
+            "count": conductor.count,
+        }
+        for rid in conductor.route_ids:
+            conductors_by_route.setdefault(rid, []).append(entry)
+    raceway_selections_by_route: dict[str, list[dict[str, Any]]] = {}
+    raceway_outcomes_by_route: dict[str, list[dict[str, Any]]] = {}
+    if model_dict is not None and model.schema_version in RACEWAY_SCHEMA_VERSIONS:
+        for s in model_dict["raceway_selections"]:
+            raceway_selections_by_route.setdefault(s["route_id"], []).append(s)
+        for o in model_dict["raceway_selection_outcomes"]:
+            raceway_outcomes_by_route.setdefault(o["route_id"], []).append(o)
+    ports_by_id = {port.id: port for port in model.ports}
+    route_owner_levels = {
+        item.id: getattr(item, "level_id", None)
+        for item in (*model.electrical_equipment, *model.electrical_devices, *model.electrical_boxes)
+    }
     for entity in model.routes:
         physical_mesh = None
         if isinstance(entity, PhysicalRoute):
             physical_mesh = physical_route_mesh(entity, vertex_budget=MAX_VERTICES-physical_vertices)
             physical_vertices += len(physical_mesh["vertices"])
-            extras = _extras(entity, entity.route_type, _route_level_id(model, entity), include_canonical_id=True)
+            extras = _extras(entity, entity.route_type, _route_level_id(model, entity, ports_by_id=ports_by_id, owner_levels=route_owner_levels), include_canonical_id=True)
             extras.update(physical_mesh["extras"])
             extras["raceway"] = entity.route_type
         else:
-            extras = _route_extras(model, entity)
+            extras = _route_extras(
+                model, entity,
+                conductors_by_route=conductors_by_route,
+                raceway_selections_by_route=raceway_selections_by_route,
+                raceway_outcomes_by_route=raceway_outcomes_by_route,
+                ports_by_id=ports_by_id,
+                owner_levels=route_owner_levels,
+            )
         if entity.id in curved_points:
             extras['curved_preview'] = {
                 'centerline_radius_m': bend_radii[entity.id],
@@ -1382,21 +1416,20 @@ def _build_document(
         # Optional extension: never in extensionsRequired, so a viewer
         # without it still loads the file and simply shows the group.
         document["extensionsUsed"] = [_NODE_VISIBILITY_EXTENSION]
-    if model.schema_version in PHYSICAL_SCHEMA_VERSIONS:
-        document["asset"]["extras"].update(
-            canonical_schema_version=model.schema_version,
-            box_selection_outcomes=model.to_dict()["box_selection_outcomes"],
-        )
-    if model.schema_version in RACEWAY_SCHEMA_VERSIONS:
-        document["asset"]["extras"]["raceway_selection_outcomes"] = model.to_dict()["raceway_selection_outcomes"]
-    if model.schema_version in SUPPORT_SCHEMA_VERSIONS:
-        support_document=model.to_dict()
-        document["asset"]["extras"].update({name:support_document[name] for name in
-            ("support_assemblies", "support_interfaces", "support_selection_outcomes")})
-    if model.schema_version in FITTING_SCHEMA_VERSIONS:
-        fitting_document = model.to_dict()
-        document["asset"]["extras"].update({name: fitting_document[name] for name in
-            ("fitting_selections", "fitting_interfaces", "fitting_selection_outcomes")})
+    if model_dict is not None:
+        if model.schema_version in PHYSICAL_SCHEMA_VERSIONS:
+            document["asset"]["extras"].update(
+                canonical_schema_version=model.schema_version,
+                box_selection_outcomes=model_dict["box_selection_outcomes"],
+            )
+        if model.schema_version in RACEWAY_SCHEMA_VERSIONS:
+            document["asset"]["extras"]["raceway_selection_outcomes"] = model_dict["raceway_selection_outcomes"]
+        if model.schema_version in SUPPORT_SCHEMA_VERSIONS:
+            document["asset"]["extras"].update({name: model_dict[name] for name in
+                ("support_assemblies", "support_interfaces", "support_selection_outcomes")})
+        if model.schema_version in FITTING_SCHEMA_VERSIONS:
+            document["asset"]["extras"].update({name: model_dict[name] for name in
+                ("fitting_selections", "fitting_interfaces", "fitting_selection_outcomes")})
     if buffer:
         document["bufferViews"] = buffer_views
         document["accessors"] = accessors
@@ -1798,37 +1831,63 @@ def _add_name(extras: dict[str, Any], entity: Any) -> None:
         extras["name"] = entity.name
 
 
-def _route_extras(model: BuildingModel, route: Route) -> dict[str, Any]:
+def _route_extras(
+    model: BuildingModel,
+    route: Route,
+    *,
+    conductors_by_route: Mapping[str, list[dict[str, Any]]] | None = None,
+    raceway_selections_by_route: Mapping[str, list[dict[str, Any]]] | None = None,
+    raceway_outcomes_by_route: Mapping[str, list[dict[str, Any]]] | None = None,
+    ports_by_id: Mapping[str, Any] | None = None,
+    owner_levels: Mapping[str, str | None] | None = None,
+) -> dict[str, Any]:
     extras = _extras(
-        route, route.route_type, _route_level_id(model, route),
+        route, route.route_type,
+        _route_level_id(model, route, ports_by_id=ports_by_id, owner_levels=owner_levels),
         include_canonical_id=model.schema_version in SUPPORT_SCHEMA_VERSIONS,
     )
     extras["raceway"] = route.route_type
     extras["length_m"] = round(_polyline_length(route.centerline.points), 6)
     if route.nominal_diameter_m is not None:
         extras["nominal_diameter_m"] = route.nominal_diameter_m
-    conductors = [
-        {
-            "id": conductor.id,
-            "role": conductor.role,
-            **({"size": conductor.size} if conductor.size else {}),
-            "count": conductor.count,
-        }
-        for conductor in sorted(model.conductors, key=lambda item: item.id)
-        if route.id in conductor.route_ids
-    ]
+    if conductors_by_route is not None:
+        conductors = [dict(row) for row in conductors_by_route.get(route.id, ())]
+    else:
+        conductors = [
+            {
+                "id": conductor.id,
+                "role": conductor.role,
+                **({"size": conductor.size} if conductor.size else {}),
+                "count": conductor.count,
+            }
+            for conductor in sorted(model.conductors, key=lambda item: item.id)
+            if route.id in conductor.route_ids
+        ]
     if conductors:
         extras["conductors"] = conductors
     if model.schema_version in RACEWAY_SCHEMA_VERSIONS:
-        extras["raceway_selections"] = [s for s in model.to_dict()["raceway_selections"] if s["route_id"] == route.id]
-        extras["raceway_selection_outcomes"] = [o for o in model.to_dict()["raceway_selection_outcomes"] if o["route_id"] == route.id]
+        if raceway_selections_by_route is not None and raceway_outcomes_by_route is not None:
+            extras["raceway_selections"] = list(raceway_selections_by_route.get(route.id, ()))
+            extras["raceway_selection_outcomes"] = list(raceway_outcomes_by_route.get(route.id, ()))
+        else:
+            model_dict = model.to_dict()
+            extras["raceway_selections"] = [s for s in model_dict["raceway_selections"] if s["route_id"] == route.id]
+            extras["raceway_selection_outcomes"] = [o for o in model_dict["raceway_selection_outcomes"] if o["route_id"] == route.id]
     return extras
 
 
-def _route_level_id(model: BuildingModel, route: Route) -> str | None:
-    port = next((p for p in model.ports if p.id == route.start_port_id), None)
+def _route_level_id(
+    model: BuildingModel,
+    route: Route,
+    *,
+    ports_by_id: Mapping[str, Any] | None = None,
+    owner_levels: Mapping[str, str | None] | None = None,
+) -> str | None:
+    port = ports_by_id.get(route.start_port_id) if ports_by_id is not None else next((p for p in model.ports if p.id == route.start_port_id), None)
     if port is None:
         return None
+    if owner_levels is not None:
+        return owner_levels.get(port.owner_id)
     owner = next(
         (
             item

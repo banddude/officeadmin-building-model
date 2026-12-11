@@ -8585,3 +8585,20 @@ def test_default_symbol_rules_classify_common_breaker_variants() -> None:
         kind, canonical_type, _ = classification
         assert kind == "equipment", phrase
         assert canonical_type == "breaker", phrase
+def test_panel_schedule_colon_headings_are_detected() -> None:
+    from oabm.importers.pdf_electrical.importer import _panel_schedule_circuits
+
+    texts = (
+        PdfTextObservation("t1", 1, "Branch Panel: 1H1", 200.0, 700.0, 12.0),
+        PdfTextObservation("t2", 1, "Distribution Panel: MDP-1", 200.0, 650.0, 12.0),
+        PdfTextObservation("t3", 1, "Panel Schedule: LP", 200.0, 600.0, 12.0),
+        PdfTextObservation("t4", 1, "SEE PANEL: 1H1 FOR DETAILS", 200.0, 550.0, 10.0),
+    )
+    schedules, consumed, confirmed = _panel_schedule_circuits(
+        texts,
+        (),
+        recognized_panels={"1H1", "MDP-1", "LP"},
+    )
+    assert set(schedules) == {"1H1", "MDP-1", "LP"}
+    assert consumed == {"t1", "t2", "t3"}
+    assert confirmed == set()

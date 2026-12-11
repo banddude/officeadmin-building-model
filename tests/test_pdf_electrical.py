@@ -7919,3 +7919,68 @@ def test_tag_letters_touching_a_recessed_light_do_not_retype_it(
         for device in model.electrical_devices
     ] == [("luminaire", 850)]
     validate_model(model)
+
+
+def test_rejected_heading_word_boundary_and_notes_above_legend_heading() -> None:
+    """``DENOTES`` is not ``NOTES``, and a NOTES section above a LEGEND heading does not poison it."""
+    from oabm.importers.pdf_electrical.importer import (
+        _heading_has_rejected_legend_context,
+        _nearest_section_heading,
+        _LegendRow,
+        _VectorCluster,
+    )
+
+    def _obs(eid: str, x: float, y: float, label: str) -> PdfTextObservation:
+        return PdfTextObservation(
+            element_id=eid,
+            page=1,
+            text=label,
+            x_pt=x,
+            y_pt=y,
+            font_size_pt=10.0,
+        )
+
+    assert not _heading_has_rejected_legend_context(_obs("t1", 100.0, 500.0, "HATCHED AREA DENOTES NEW WORK"))
+    assert _heading_has_rejected_legend_context(_obs("t2", 100.0, 500.0, "GENERAL NOTES"))
+    assert _heading_has_rejected_legend_context(_obs("t3", 100.0, 500.0, "KEYNOTES"))
+
+    notes_heading = _obs("h_notes", 500.0, 700.0, "GENERAL NOTES")
+    legend_heading = _obs("h_legend", 500.0, 540.0, "REFLECTED CEILING PLAN LEGEND")
+    denotes_row = _obs("r_denotes", 530.0, 520.0, "HATCHED AREA DENOTES NEW WORK")
+    row_label = _obs("r_lum", 530.0, 495.0, "2X2 LED LIGHT FIXTURE")
+    cluster = _VectorCluster(
+        page=1,
+        vectors=(),
+        bbox_pt=(505.0, 490.0, 520.0, 505.0),
+        center_pt=(512.5, 497.5),
+        shape_signature="rect",
+        geometry_key="rect:15x15",
+    )
+    row = _LegendRow(
+        cluster=cluster,
+        label=row_label,
+        classification=("device", "luminaire", 0.91),
+        classification_candidates=(),
+        orientation="right",
+        horizontal_gap_pt=10.0,
+    )
+    found = _nearest_section_heading(
+        (row,),
+        (notes_heading, legend_heading, denotes_row, row_label),
+        (),
+        allow_beside=True,
+        require_legend_title=True,
+    )
+    assert found is not None
+    assert found.element_id == "h_legend"
+
+    # A rejected heading placed *below* the legend heading and above the row still rejects.
+    notes_below = _obs("h_notes_below", 500.0, 515.0, "GENERAL NOTES")
+    rejected_found = _nearest_section_heading(
+        (row,),
+        (legend_heading, notes_below, row_label),
+        (),
+        allow_beside=True,
+        require_legend_title=True,
+    )
+    assert rejected_found is None

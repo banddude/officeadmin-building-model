@@ -5600,10 +5600,7 @@ def _heading_has_rejected_legend_context(
     observation: PdfTextObservation,
 ) -> bool:
     normalized = _normalize_legend_alias(observation.text)
-    return any(
-        rejected in normalized
-        for rejected in _LEGEND_REJECTED_HEADING_WORDS
-    )
+    return bool(set(normalized.split()) & _LEGEND_REJECTED_HEADING_WORDS)
 
 
 def _is_legend_heading(observation: PdfTextObservation) -> bool:
@@ -5753,10 +5750,24 @@ def _nearest_section_heading(
         # legend column that merely continues below into abbreviations or
         # notes survives here; its rejected rows are dropped by the section
         # step once a frame joins the column.
+        # Ordinary subheadings inside a legend (LUMINAIRES, CONTROLS) only
+        # head sections of the legend itself, so look past them for the title.
+        titled = [
+            candidate
+            for candidate in candidates
+            if _is_legend_heading(candidate[3])
+        ]
+        if not titled:
+            return None
+        best_titled = min(titled, key=lambda item: item[:3])[3]
+        # A rejected heading (e.g. GENERAL NOTES) stacked *above* an explicit
+        # legend heading belongs to an earlier section; only a rejected heading
+        # at or below the legend heading can claim the rows underneath it.
         rejected = [
             candidate[3]
             for candidate in candidates
             if _heading_has_rejected_legend_context(candidate[3])
+            and candidate[3].y_pt <= best_titled.y_pt
         ]
         if rejected and not any(
             not any(
@@ -5767,16 +5778,7 @@ def _nearest_section_heading(
             for row in rows
         ):
             return None
-        # Ordinary subheadings inside a legend (LUMINAIRES, CONTROLS) only
-        # head sections of the legend itself, so look past them for the title.
-        titled = [
-            candidate
-            for candidate in candidates
-            if _is_legend_heading(candidate[3])
-        ]
-        if not titled:
-            return None
-        return min(titled, key=lambda item: item[:3])[3]
+        return best_titled
     return nearest[3]
 
 

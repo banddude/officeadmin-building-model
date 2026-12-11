@@ -243,3 +243,46 @@ def test_mixed_valid_and_ambiguous_references_keep_uncertainty(
                    for d in model.electrical_devices for p in d.provenance)
     validate_model(model)
     assert model.to_json() == ElectricalPdfImporter().import_document(document).to_json()
+
+
+def test_stacked_title_block_column_never_emits_single_loop_spaces(tmp_path):
+    """A full-height edge title block subdivided into stacked boxes must not emit spaces."""
+    path = tmp_path / "synthetic-stacked-titleblock.pdf"
+    commands = [
+        _text(40, 50, 'SCALE: 1/8" = 1\'-0"'),
+        _text(40, 80, "LEVEL: GROUND"),
+        _text(40, 100, "CEILING HEIGHT: 9'-0\""),
+        _text(240, 400, "ROOM: WORKROOM"),
+        # Sheet border frame (lines) + full-height right title-block divider line
+        "20 20 m 980 20 l S",
+        "980 20 m 980 780 l S",
+        "980 780 m 20 780 l S",
+        "20 780 m 20 20 l S",
+        "810 20 m 810 780 l S",
+        # Stacked sub-cells inside the right-hand title-block column:
+        #   - bottom metadata cell with strong title-block markers
+        "815 25 m 975 25 l S",
+        "975 25 m 975 180 l S",
+        "975 180 m 815 180 l S",
+        "815 180 m 815 25 l S",
+        _text(830, 60, "DRAWN BY: TEST"),
+        _text(830, 100, "PROJECT NO: SYNTHETIC"),
+        _text(830, 140, "A-105 Dimension Plan"),
+        #   - top firm/discipline cell with no strong marker of its own
+        "815 560 m 975 560 l S",
+        "975 560 m 975 760 l S",
+        "975 760 m 815 760 l S",
+        "815 760 m 815 560 l S",
+        _text(840, 660, "ARCHITECTURE"),
+        # Floor plan paired walls
+        "100 200 m 700 200 l S", "700 200 m 700 650 l S",
+        "700 650 m 100 650 l S", "100 650 m 100 200 l S",
+        "104 204 m 696 204 l S", "696 204 m 696 646 l S",
+        "696 646 m 104 646 l S", "104 646 m 104 204 l S",
+        "400 204 m 400 350 l S", "404 204 m 404 350 l S",
+        "400 380 m 400 646 l S", "404 380 m 404 646 l S",
+    ]
+    _write_sheet(path, commands)
+    model = import_architectural_pdf(path, source_id="synthetic:stacked-titleblock")
+    assert len(model.walls) >= 4
+    assert [space.name for space in model.spaces] == ["WORKROOM"]

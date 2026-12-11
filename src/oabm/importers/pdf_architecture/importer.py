@@ -963,14 +963,26 @@ def _title_block_exclusion(
                 exclusion_boxes.append(
                     min(containing, key=lambda bbox: (_bbox_area(bbox), bbox))
                 )
-    if not exclusion_boxes and frame_boxes:
+    if frame_boxes:
         strip_boxes = _sheet_frame_title_block_strips(page, frame_boxes, strong_centers)
         if strip_boxes:
             exclusion_boxes.append(
                 min(strip_boxes, key=lambda bbox: (_bbox_area(bbox), bbox))
             )
 
-    unique_boxes = tuple(sorted(set(exclusion_boxes)))
+    deduped = sorted(set(exclusion_boxes))
+    unique_boxes = tuple(
+        box
+        for box in deduped
+        if not any(
+            other != box
+            and other[0] <= box[0] + 1.0
+            and other[1] <= box[1] + 1.0
+            and other[2] >= box[2] - 1.0
+            and other[3] >= box[3] - 1.0
+            for other in deduped
+        )
+    )
     excluded_ids = {
         line.element_id
         for line in page.lines
@@ -3375,18 +3387,37 @@ def _is_sheet_frame_enclosure(
     )
 
 
+def _bbox_inside_any_box(
+    bbox: tuple[float, float, float, float],
+    containers: tuple[tuple[float, float, float, float], ...],
+    tolerance_pt: float = 2.0,
+) -> bool:
+    x0, y0, x1, y1 = bbox
+    return any(
+        x0 >= cx0 - tolerance_pt
+        and y0 >= cy0 - tolerance_pt
+        and x1 <= cx1 + tolerance_pt
+        and y1 <= cy1 + tolerance_pt
+        for cx0, cy0, cx1, cy1 in containers
+    )
+
+
 def _shell_candidates(
     page: PdfPageObservation,
     scale: _Scale,
     rooms: tuple[_RoomLabel, ...],
     options: ImportOptions,
     ambiguities: list[dict[str, object]],
+    *,
+    excluded_boxes: tuple[tuple[float, float, float, float], ...] = (),
 ) -> tuple[_Shell, ...]:
     candidates: list[tuple[float, float, PdfRectObservation, PdfRectObservation]] = []
     rejected_frames = 0
     for outer in page.rects:
         if _is_sheet_frame_enclosure(page, outer.bbox_pt):
             rejected_frames += 1
+            continue
+        if excluded_boxes and _bbox_inside_any_box(outer.bbox_pt, excluded_boxes):
             continue
         for inner in page.rects:
             if outer is inner:
@@ -3633,11 +3664,13 @@ def _ordinary_vector_shell_candidates(
     ambiguities: list[dict[str, object]],
     *,
     excluded_room_anchors: set[str],
+    excluded_boxes: tuple[tuple[float, float, float, float], ...] = (),
 ) -> tuple[_Shell, ...]:
     raw_loops = _ordinary_vector_rect_loops(page)
     loops = tuple(
         loop for loop in raw_loops
         if not _is_sheet_frame_enclosure(page, loop.bbox_pt)
+        and not (excluded_boxes and _bbox_inside_any_box(loop.bbox_pt, excluded_boxes))
     )
     if len(loops) != len(raw_loops):
         ambiguities.append({
@@ -9316,8 +9349,32 @@ def import_observations(
             )
 
         counts_before = (len(spaces), len(slabs), len(ceilings))
+        strong_tb_centers = [
+            item.center_pt
+            for item in region_page.texts
+            if _STRONG_TITLE_BLOCK_RE.search(_clean_text(item.text))
+        ]
+        raw_tb_boxes, _ = _title_block_exclusion(region_page)
+        title_block_boxes = tuple(
+            tb
+            for tb in raw_tb_boxes
+            if sum(_inside(tb, center) for center in strong_tb_centers) >= 2
+        )
         rooms = _record_room_label_rejections(region_page, ambiguities)
-        rectangle_shells = _shell_candidates(region_page, scale, rooms, options, ambiguities)
+        if title_block_boxes:
+            rooms = tuple(
+                room
+                for room in rooms
+                if not any(_inside(tb, _room_label_center_pt(room)) for tb in title_block_boxes)
+            )
+        rectangle_shells = _shell_candidates(
+            region_page,
+            scale,
+            rooms,
+            options,
+            ambiguities,
+            excluded_boxes=title_block_boxes,
+        )
         ordinary_vector_shells = _ordinary_vector_shell_candidates(
             region_page,
             scale,
@@ -9325,6 +9382,7 @@ def import_observations(
             options,
             ambiguities,
             excluded_room_anchors={shell.room.anchor for shell in rectangle_shells},
+            excluded_boxes=title_block_boxes,
         )
         shells = (*rectangle_shells, *ordinary_vector_shells)
         room_heights, blocked_room_heights = _room_ceiling_height_evidence(

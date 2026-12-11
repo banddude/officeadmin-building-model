@@ -5,7 +5,8 @@ from __future__ import annotations
 from oabm.model import reject_physical_routes
 import hashlib
 import json
-from dataclasses import asdict, dataclass, replace
+from oabm._fast_asdict import fast_asdict as asdict
+from dataclasses import dataclass, replace
 
 from oabm.model import (
     DERIVATION_INFERRED, DERIVATION_USER, BuildingModel, Circuit, Conductor,

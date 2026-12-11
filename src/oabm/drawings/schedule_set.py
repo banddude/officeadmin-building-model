@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import io
 import xml.etree.ElementTree as ET
-from dataclasses import asdict
+from oabm._fast_asdict import fast_asdict as asdict
 import json
 import os
 from pathlib import Path

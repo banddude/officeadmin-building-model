@@ -5,7 +5,8 @@ remain owned by their existing modules. Explicit paper regions keep their ink
 and identities separate; shared company-sheet export owns publication.
 """
 from __future__ import annotations
-from dataclasses import asdict, dataclass, replace
+from oabm._fast_asdict import fast_asdict as asdict
+from dataclasses import dataclass, replace
 import copy
 import hashlib
 import html

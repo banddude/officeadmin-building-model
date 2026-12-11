@@ -8,7 +8,7 @@ from __future__ import annotations
 from oabm.model import reject_physical_routes
 import argparse
 import copy
-from dataclasses import asdict
+from oabm._fast_asdict import fast_asdict as asdict
 import os
 from pathlib import Path
 from .blank_set import _decode,_json,_sha,_runtime

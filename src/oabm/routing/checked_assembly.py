@@ -5,7 +5,8 @@ policy is inferred, and curved swept clearance is not asserted.
 """
 from __future__ import annotations
 from oabm.model import reject_physical_routes
-from dataclasses import asdict, dataclass, replace
+from oabm._fast_asdict import fast_asdict as asdict
+from dataclasses import dataclass, replace
 import math
 from oabm.model import BuildingModel, Route, RouteFitting, validate_model
 from oabm.qa.route_bends import BendReport, check_route_bends

@@ -3296,7 +3296,7 @@ def _raceway_visible_properties(data: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _add_raceway_product_pset(ifc: ifcopenshell.file, product: Any, selection: Any) -> None:
-    from dataclasses import asdict
+    from oabm._fast_asdict import fast_asdict as asdict
     _create_custom_pset(ifc, product, 'OABM_RacewaySelection', _raceway_visible_properties(asdict(selection)))
 
 
@@ -3344,7 +3344,7 @@ def _raceway_outcome_properties(data):
 
 
 def _add_raceway_outcome_pset(ifc,product,outcome):
-    from dataclasses import asdict
+    from oabm._fast_asdict import fast_asdict as asdict
     _create_custom_pset(ifc, product, 'OABM_RacewayOutcome', _raceway_outcome_properties(asdict(outcome)))
 
 

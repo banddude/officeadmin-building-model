@@ -3,7 +3,8 @@
 No support placement, hardware sizing, load capacity or code approval is inferred.
 """
 from oabm.model import reject_physical_routes
-from dataclasses import asdict, dataclass
+from oabm._fast_asdict import fast_asdict as asdict
+from dataclasses import dataclass
 import hashlib
 import json
 import math

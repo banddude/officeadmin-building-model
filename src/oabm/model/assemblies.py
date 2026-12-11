@@ -542,20 +542,38 @@ def rotate_vector(vector: tuple[float,float,float], q: Quaternion) -> tuple[floa
 
 
 def _point_on_segment_2d(point, start, end, tolerance: float = 1e-9) -> bool:
-    dx,dy=end[0]-start[0],end[1]-start[1]
-    squared=dx*dx+dy*dy
-    if squared == 0: return math.hypot(point[0]-start[0],point[1]-start[1]) <= tolerance
-    fraction=max(0.0,min(1.0,((point[0]-start[0])*dx+(point[1]-start[1])*dy)/squared))
-    return math.hypot(point[0]-start[0]-fraction*dx,point[1]-start[1]-fraction*dy) <= tolerance
+    px, py = point[0], point[1]
+    sx, sy = start[0], start[1]
+    ex, ey = end[0], end[1]
+    if px < (sx if sx < ex else ex) - tolerance or px > (sx if sx > ex else ex) + tolerance:
+        return False
+    if py < (sy if sy < ey else ey) - tolerance or py > (sy if sy > ey else ey) + tolerance:
+        return False
+    dx, dy = ex - sx, ey - sy
+    squared = dx * dx + dy * dy
+    if squared == 0:
+        return math.hypot(px - sx, py - sy) <= tolerance
+    fraction = ((px - sx) * dx + (py - sy) * dy) / squared
+    if fraction < 0.0:
+        fraction = 0.0
+    elif fraction > 1.0:
+        fraction = 1.0
+    return math.hypot(px - sx - fraction * dx, py - sy - fraction * dy) <= tolerance
 
 
 def _point_in_polygon_2d(point, polygon) -> bool:
-    if any(_point_on_segment_2d(point,a,b) for a,b in zip(polygon,polygon[1:]+polygon[:1])):
-        return True
-    inside=False; x,y=point
-    for a,b in zip(polygon,polygon[1:]+polygon[:1]):
-        if (a[1]>y)!=(b[1]>y) and x < (b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0]:
-            inside=not inside
+    if not polygon:
+        return False
+    inside = False
+    x, y = point[0], point[1]
+    ax, ay = polygon[-1][0], polygon[-1][1]
+    for b in polygon:
+        bx, by = b[0], b[1]
+        if _point_on_segment_2d(point, (ax, ay), b):
+            return True
+        if (ay > y) != (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax:
+            inside = not inside
+        ax, ay = bx, by
     return inside
 
 

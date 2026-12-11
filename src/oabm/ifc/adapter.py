@@ -712,6 +712,7 @@ def to_ifc(
         _assign_spatial_container(ifc, fitting, item, storeys, spaces, model=model)
 
     if model.schema_version in FITTING_SCHEMA_VERSIONS:
+        fitting_selections_by_id = {row.id: row for row in model.fitting_selections}
         for kind, collection_name, reason in (
             ("fitting_selection", "fitting_selections",
              "product selection is a decision, not a physical occurrence"),
@@ -726,7 +727,7 @@ def to_ifc(
                 _mark_adapter(ifc, item, Body="no", BodyReason=reason,
                               NativePortCreated=False)
                 if kind == "fitting_interface":
-                    selection = next(row for row in model.fitting_selections if row.id == entity.selection_id)
+                    selection = fitting_selections_by_id[entity.selection_id]
                     host_id = selection.fitting_id
                 else:
                     host_id = entity.fitting_id
@@ -741,6 +742,7 @@ def to_ifc(
     canonical_port_owners: dict[str, Any] = {}
     model_ports = {port.id: port for port in model.ports}
     route_ids = {route.id for route in model.routes}
+    route_fittings_by_id = {f.id: f for f in model.route_fittings}
     fitting_contract = model.schema_version in FITTING_SCHEMA_VERSIONS
     route_owned_port_ids = {port.id for port in model.ports
                             if fitting_contract and port.owner_id in route_ids}
@@ -873,7 +875,7 @@ def to_ifc(
             entity_ifc[segment_key] = segment
 
         route_fittings = [
-            next(f for f in model.route_fittings if f.id == fitting_id)
+            route_fittings_by_id[fitting_id]
             for fitting_id in (() if physical else route.fitting_ids)
         ]
         route_products = [*segments, *(fitting_ifc[f.id] for f in route_fittings)]
@@ -3480,6 +3482,7 @@ def _validate_native_fitting_inventory(ifc, canonical_items):
                 raise IfcAdapterError("native fitting claims have no matching typed canonical record")
     selections = {data["id"]: data for _, data, _, kind in canonical_items.values()
                   if kind == "fitting_selection"}
+    selections_by_fitting_id = {s["fitting_id"]: s for s in selections.values()}
     for native, data, _, kind in canonical_items.values():
         if kind in _FITTING_PSETS:
             expected = _fitting_properties(kind, data)
@@ -3506,7 +3509,7 @@ def _validate_native_fitting_inventory(ifc, canonical_items):
                 if canonical_items[data["port_id"]][3] != "port" or canonical_items[data["mating_port_id"]][3] != "port":
                     raise IfcAdapterError("fitting counterpart evidence does not reference canonical ports")
         elif kind == "route_fitting":
-            selection = next((s for s in selections.values() if s["fitting_id"] == data["id"]), None)
+            selection = selections_by_fitting_id.get(data["id"])
             adapter = _property_set(native, ADAPTER_PSET) or {}
             expected_basis = (selection["geometry_basis"] if selection is not None else "unselected")
             expected_body = (selection is not None and

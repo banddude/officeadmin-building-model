@@ -38,7 +38,8 @@ def verify_circuit_revision(model, report, review, assertion, payloads, receipts
         row = receipts.get(label)
         require(row is not None and row["sha256"] == _sha(payloads[name])
                 and row["bytes"] == len(payloads[name]), "circuit input/receipt binding mismatch")
-    require(ReviewedCircuitRequest.from_dict(_decode(payloads[REQUEST])).to_dict() == request.to_dict(),
+    request_payload = request.to_dict()
+    require(ReviewedCircuitRequest.from_dict(_decode(payloads[REQUEST])).to_dict() == request_payload,
             "retained circuit request contradicts design artifact")
     base = BuildingModel.from_json(payloads[BASE].decode())
     admitted = BuildingModel.from_json(payloads[ADMITTED].decode())
@@ -78,7 +79,7 @@ def verify_circuit_revision(model, report, review, assertion, payloads, receipts
             and list(placement.dispositions) == report["dispositions"], "retained placement replay differs from admitted model")
     expected, expected_report = apply_reviewed_circuit_design(admitted, request=request, base_model=base,
         review=review, assertion_review=assertion, dispositions=report["dispositions"], evidence_documents=evidence)
-    expected_report.update(request=request.to_dict(), admitted_model_sha256=_sha(payloads[ADMITTED]))
+    expected_report.update(request=request_payload, admitted_model_sha256=_sha(payloads[ADMITTED]))
     require(expected.to_json(indent=None) == model.to_json(indent=None), "circuit replay differs from canonical graph")
     require(expected_report == design, "circuit replay differs from design report")
     require(report["physical_completeness"]["routing"] == design["status"]
@@ -90,7 +91,7 @@ def verify_circuit_revision(model, report, review, assertion, payloads, receipts
     require({"code":"preliminary_design_engineering_capacity_and_supports_unverified"} in report["unresolved"]
             and all({"code":reason,"request_id":request.request_id} in report["unresolved"] for reason in design["reasons"]),
             "circuit unresolved limits contradict replay")
-    return {"request_fingerprint":request.fingerprint, "request":request.to_dict(),
+    return {"request_fingerprint":request.fingerprint, "request":request_payload,
             "status":design["status"], "reasons":design["reasons"],
             "admitted_model_sha256":design["admitted_model_sha256"],
             "created_ids":design["created_ids"], "quantity_entity_ids":design["quantity_entity_ids"],

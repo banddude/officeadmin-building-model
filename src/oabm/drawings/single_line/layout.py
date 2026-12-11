@@ -68,6 +68,7 @@ def _core(topology, ids, bounds):
     if node_width<64 or bottom-top<(maximum+1)*54+16:
         return None
     nodes=[]
+    nodes_by_equipment_id={}
     pitch=min(68 if any(edge.get('drafting',{}).get('protection',{} ) and edge['drafting']['protection']['kind']=='fused_disconnect' for edge in edges) else 56,(bottom-top-60)/max(1,maximum))
     for rank in range(maximum+1):
         row=[e for e in selected if ranks[e['id']]==rank]
@@ -81,14 +82,16 @@ def _core(topology, ids, bounds):
             outgoing=sum(edge['source_id']==e['id'] for edge in topology.connections)
             bus_width=min(right-left-30,max(node_width,80*outgoing+20)) if len(row)==1 and e['equipment_type'] in {'panelboard','switchboard','transfer_switch','meter_main'} else node_width
             if len(row)==1 and len(parents)==1 and outgoing<=1:
-                parent=next((node for node in nodes if node['equipment_id']==parents[0]),None)
+                parent=nodes_by_equipment_id.get(parents[0])
                 if parent is not None:
                     lane=symbol_lane((0,0,bus_width,40))
                     xx=parent['axis_x']-lane['axis_x']+bus_width/2
-            nodes.append({'equipment_id':e['id'],'x':xx,
-                          'y':top+12+rank*pitch,'width':bus_width,'height':40,'equipment_type':e['equipment_type'],'network_kinds':sorted({edge['drafting']['connection_kind'] for edge in topology.connections if e['id'] in {edge['source_id'],edge['load_id']}}),
-                          'drafting_lane':'side-wide' if outgoing>1 and e['equipment_type'] in {'panelboard','switchboard','transfer_switch','meter_main'} else 'side',
-                          'axis_x':symbol_lane((xx-bus_width/2,top+12+rank*pitch,xx+bus_width/2,top+52+rank*pitch),wide=outgoing>1 and e['equipment_type'] in {'panelboard','switchboard','transfer_switch','meter_main'})['axis_x']})
+            node={'equipment_id':e['id'],'x':xx,
+                  'y':top+12+rank*pitch,'width':bus_width,'height':40,'equipment_type':e['equipment_type'],'network_kinds':sorted({edge['drafting']['connection_kind'] for edge in topology.connections if e['id'] in {edge['source_id'],edge['load_id']}}),
+                  'drafting_lane':'side-wide' if outgoing>1 and e['equipment_type'] in {'panelboard','switchboard','transfer_switch','meter_main'} else 'side',
+                  'axis_x':symbol_lane((xx-bus_width/2,top+12+rank*pitch,xx+bus_width/2,top+52+rank*pitch),wide=outgoing>1 and e['equipment_type'] in {'panelboard','switchboard','transfer_switch','meter_main'})['axis_x']}
+            nodes.append(node)
+            nodes_by_equipment_id.setdefault(e['id'], node)
     by_id={e['id']:e for e in selected}
     for node in nodes:
         lane=symbol_lane((0,0,node['width'],node['height']),wide=node['drafting_lane']=='side-wide')
@@ -1098,8 +1101,9 @@ def _resolve_navigation(result,topology,bounds,regions,reserved_sheet_ids=()):
         for page in index_consumers:
             page['reference_index_sheets']=added
             page['navigation_header']='FEEDER / TERMINAL INDEX: '+added[0]
+        pages_by_id={page['id']:page for page in pages}
         for i,identity in enumerate(added):
-            page=next(page for page in pages if page['id']==identity)
+            page=pages_by_id[identity]
             links=[]
             if i:links.append('PREV '+added[i-1])
             if i+1<len(added):links.append('NEXT '+added[i+1])

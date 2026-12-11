@@ -35,6 +35,31 @@ def _strictly_encloses(
     )
 
 
+def _body_column_intervals(
+    table_rows: Sequence[Any],
+    *,
+    after_index: int,
+    tolerance_pt: float = 1.0,
+) -> list[tuple[float, float]] | None:
+    """Return consistent ruled (x0, x1) column bounds from rows below after_index."""
+    reference: list[tuple[float, float]] | None = None
+    for row in table_rows[after_index + 1 :]:
+        if len(row.cells) < 2 or any(bounds is None for bounds in row.cells):
+            continue
+        intervals = [(float(bounds[0]), float(bounds[2])) for bounds in row.cells]
+        if reference is None:
+            reference = intervals
+            continue
+        if len(intervals) != len(reference):
+            return None
+        if any(
+            abs(a[0] - b[0]) > tolerance_pt or abs(a[1] - b[1]) > tolerance_pt
+            for a, b in zip(intervals, reference)
+        ):
+            return None
+    return reference
+
+
 def extract_schedule_tables(
     path: str | Path, *, texts: Sequence[Any], headings: Sequence[Any]
 ) -> dict[int, list[dict[str, Any]]]:
@@ -87,40 +112,111 @@ def extract_schedule_tables(
                 table_id = "derived-table:" + hashlib.sha256(
                     repr((number, heading.element_id, tuple(bbox))).encode()
                 ).hexdigest()[:20]
+                def _bind_cell(
+                    row_index: int,
+                    column: int,
+                    bounds: tuple[float, float, float, float],
+                    value: str | None,
+                ) -> dict[str, Any]:
+                    x0, top, x1, bottom = bounds
+                    cell_bbox = [x0, page.height - bottom, x1, page.height - top]
+                    text = _clean(value or "")
+                    # A visitor may emit an entire row in one text callback.
+                    # Its baseline identifies the row, while the observed grid
+                    # (not the parent's initial x) identifies individual cells.
+                    parents = sorted(
+                        item.element_id for item in texts
+                        if item.page == number
+                        and bbox[0] - 1 <= item.x_pt <= bbox[2] + 1
+                        and cell_bbox[1] - 1 <= item.y_pt <= cell_bbox[3] + 1
+                        and text and text in _clean(item.text)
+                    )
+                    if len(parents) > 1:
+                        parents = [source_id for source_id in parents
+                                   if any(item.element_id == source_id
+                                          and x0 <= item.x_pt <= x1
+                                          for item in texts)]
+                    return {
+                        "element_id": f"{table_id}:r{row_index}:c{column}",
+                        "text": text,
+                        "evidence_kind": "derived-cell",
+                        "method": "pdf-ruled-cell-source-binding",
+                        "bbox_pt": cell_bbox,
+                        "source_element_ids": parents,
+                    }
+
+                from pdfplumber.utils import extract_text as _extract_chars_text
+
                 rows = []
+                seen_ruled_multi_col = False
                 for row_index, (row, values) in enumerate(zip(table.rows, table.extract())):
+                    is_full_grid = (
+                        len(row.cells) >= 2
+                        and all(bounds is not None for bounds in row.cells)
+                    )
+                    is_spanning_top_row = (
+                        not seen_ruled_multi_col
+                        and len(row.cells) >= 2
+                        and row.cells[0] is not None
+                        and all(bounds is None for bounds in row.cells[1:])
+                    )
+                    projected: list[dict[str, Any]] | None = None
+                    if is_spanning_top_row:
+                        span_x0, top, span_x1, bottom = row.cells[0]
+                        span_bbox_y0 = page.height - bottom
+                        span_bbox_y1 = page.height - top
+                        contains_heading = (
+                            span_bbox_y0 - 1.0 <= heading.y_pt <= span_bbox_y1 + 1.0
+                        )
+                        body_cols = (
+                            None
+                            if contains_heading
+                            else _body_column_intervals(table.rows, after_index=row_index)
+                        )
+                        if (
+                            body_cols is not None
+                            and len(body_cols) == len(row.cells)
+                            and abs(body_cols[0][0] - span_x0) <= 2.0
+                            and abs(body_cols[-1][1] - span_x1) <= 2.0
+                        ):
+                            row_chars = [
+                                ch
+                                for ch in visible.chars
+                                if top <= (ch["top"] + ch["bottom"]) / 2.0 <= bottom
+                            ]
+                            cand_cells: list[dict[str, Any]] = []
+                            for col_idx, (col_x0, col_x1) in enumerate(body_cols):
+                                col_chars = [
+                                    ch
+                                    for ch in row_chars
+                                    if col_x0 <= (ch["x0"] + ch["x1"]) / 2.0 <= col_x1
+                                ]
+                                col_text = _clean(_extract_chars_text(col_chars) or "")
+                                cand_cells.append(
+                                    _bind_cell(
+                                        row_index,
+                                        col_idx,
+                                        (col_x0, top, col_x1, bottom),
+                                        col_text,
+                                    )
+                                )
+                            non_empty = [c for c in cand_cells if c["text"]]
+                            if len(non_empty) >= 2 and all(
+                                len(c["source_element_ids"]) == 1 for c in non_empty
+                            ):
+                                projected = cand_cells
+                    if projected is not None:
+                        rows.append(projected)
+                        continue
                     cells = []
                     for column, (bounds, value) in enumerate(zip(row.cells, values)):
                         if bounds is None:
                             cells.append(None)
                             continue
-                        x0, top, x1, bottom = bounds
-                        cell_bbox = [x0, page.height - bottom, x1, page.height - top]
-                        text = _clean(value or "")
-                        # A visitor may emit an entire row in one text callback.
-                        # Its baseline identifies the row, while the observed grid
-                        # (not the parent's initial x) identifies individual cells.
-                        parents = sorted(
-                            item.element_id for item in texts
-                            if item.page == number
-                            and bbox[0] - 1 <= item.x_pt <= bbox[2] + 1
-                            and cell_bbox[1] - 1 <= item.y_pt <= cell_bbox[3] + 1
-                            and text and text in _clean(item.text)
-                        )
-                        if len(parents) > 1:
-                            parents = [source_id for source_id in parents
-                                       if any(item.element_id == source_id
-                                              and x0 <= item.x_pt <= x1
-                                              for item in texts)]
-                        cells.append({
-                            "element_id": f"{table_id}:r{row_index}:c{column}",
-                            "text": text,
-                            "evidence_kind": "derived-cell",
-                            "method": "pdf-ruled-cell-source-binding",
-                            "bbox_pt": cell_bbox,
-                            "source_element_ids": parents,
-                        })
+                        cells.append(_bind_cell(row_index, column, bounds, value))
                     rows.append(cells)
+                    if is_full_grid:
+                        seen_ruled_multi_col = True
                 result[number].append({
                     "element_id": table_id,
                     "heading_element_id": heading.element_id,

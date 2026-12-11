@@ -1967,6 +1967,57 @@ def _normalize_tag(value: str) -> str:
     return value.strip().strip(".,:;()[]{}").upper()
 
 
+def _match_concatenated_homerun_tags(
+    text: str,
+    recognized_panels: Iterable[str],
+) -> tuple[list[tuple[str, tuple[int, ...]]], str | None] | None:
+    """Parse adjacent homerun tags merged without whitespace by PDF extraction.
+
+    Example: ``LP1- 2LP1- 3`` -> ``[('LP1', (2,)), ('LP1', (3,))]`` when
+    ``LP1`` is a recognized panel. Returns ``None`` when fewer than two
+    contiguous recognized-panel tags are present.
+    """
+    if text.count("-") < 2:
+        return None
+    ordered = sorted(
+        {panel for panel in recognized_panels if panel},
+        key=len,
+        reverse=True,
+    )
+    if not ordered:
+        return None
+    panel_alt = "|".join(re.escape(panel) for panel in ordered)
+    tag_re = re.compile(
+        rf"(?P<panel>{panel_alt})\s*-\s*(?P<circuits>\d+(?:\s*,\s*\d+)*?)"
+        rf"(?=$|\s|[/&]|-\s*\d|,\s*(?!\d)|(?:{panel_alt})\s*-\s*\d)",
+        re.IGNORECASE,
+    )
+    matches = list(tag_re.finditer(text))
+    if len(matches) < 2:
+        return None
+    first_start = matches[0].start()
+    if first_start > 0 and re.match(r"[A-Z0-9_.-]", text[first_start - 1], re.IGNORECASE):
+        return None
+    for prev_match, next_match in zip(matches, matches[1:]):
+        if text[prev_match.end() : next_match.start()].strip():
+            return None
+    if _TRAILING_CIRCUIT_LIST_RE.match(text[matches[-1].end() :]):
+        return [], "unparseable_circuit_list"
+    parsed: list[tuple[str, tuple[int, ...]]] = []
+    for match in matches:
+        panel_tag = _normalize_tag(match.group("panel"))
+        try:
+            numbers = tuple(
+                int(item.strip()) for item in match.group("circuits").split(",")
+            )
+        except ValueError:
+            return [], "unparseable_circuit_list"
+        if not numbers:
+            return [], "unparseable_circuit_list"
+        parsed.append((panel_tag, numbers))
+    return parsed, None
+
+
 def _parse_explicit_circuit_tag(
     text: str,
     *,
@@ -1975,24 +2026,37 @@ def _parse_explicit_circuit_tag(
     confirmed_schedules: set[str],
     schedule_failures: Mapping[str, str] | None = None,
 ) -> tuple[str | None, tuple[int, ...], str | None]:
-    match = _HOMERUN_TAG_RE.search(text)
-    if match is None:
-        return None, (), "no_panel_token"
-    panel_tag = _normalize_tag(match.group("panel"))
-    # The circuit group stops at the last numeric list item, so a comma still
-    # following the match means the annotation carries a list item we could not
-    # parse. ``LP-1,X`` must fail closed rather than silently resolve as
-    # ``LP-1``; #72 forbids resolving a circuit the annotation does not state.
-    # The same holds for ``LP-1/3``, ``LP-1&3`` and ``LP-1-3``: resolving only
-    # circuit 1 would silently drop circuit 3 from a multi-pole homerun.
-    if _TRAILING_CIRCUIT_LIST_RE.match(text[match.end("circuits") :]):
-        return panel_tag, (), "unparseable_circuit_list"
-    try:
-        numbers = tuple(int(item.strip()) for item in match.group("circuits").split(","))
-    except ValueError:
-        return panel_tag, (), "unparseable_circuit_list"
-    if not numbers:
-        return panel_tag, (), "unparseable_circuit_list"
+    concatenated = _match_concatenated_homerun_tags(text, recognized_panels)
+    if concatenated is not None:
+        parts, concat_error = concatenated
+        if concat_error is not None:
+            return None, (), concat_error
+        panels = {panel_tag for panel_tag, _ in parts}
+        if len(panels) > 1:
+            return None, (), "conflicting_homerun_annotations"
+        panel_tag = parts[0][0]
+        numbers = tuple(dict.fromkeys(num for _, nums in parts for num in nums))
+    else:
+        match = _HOMERUN_TAG_RE.search(text)
+        if match is None:
+            return None, (), "no_panel_token"
+        panel_tag = _normalize_tag(match.group("panel"))
+        # The circuit group stops at the last numeric list item, so a comma still
+        # following the match means the annotation carries a list item we could not
+        # parse. ``LP-1,X`` must fail closed rather than silently resolve as
+        # ``LP-1``; #72 forbids resolving a circuit the annotation does not state.
+        # The same holds for ``LP-1/3``, ``LP-1&3`` and ``LP-1-3``: resolving only
+        # circuit 1 would silently drop circuit 3 from a multi-pole homerun.
+        if _TRAILING_CIRCUIT_LIST_RE.match(text[match.end("circuits") :]):
+            return panel_tag, (), "unparseable_circuit_list"
+        try:
+            numbers = tuple(
+                int(item.strip()) for item in match.group("circuits").split(",")
+            )
+        except ValueError:
+            return panel_tag, (), "unparseable_circuit_list"
+        if not numbers:
+            return panel_tag, (), "unparseable_circuit_list"
     if panel_tag not in recognized_panels:
         return panel_tag, numbers, "panel_id_not_recognized"
     if schedule_failures and panel_tag in schedule_failures:
@@ -2018,12 +2082,14 @@ def _is_explicit_circuit_annotation(
     recognized panel, or when it is annotation-like rather than a device tag
     we already recognize, which keeps an unknown panel id diagnosable.
     """
-    match = _HOMERUN_TAG_RE.search(text)
-    if match is None:
-        return False
     if _CIRCUIT_RE.search(text):
         # Legacy explicit CKT/CIRCUIT callouts belong to the circuit-text and
         # topology paths; a load tag embedded in one is not a panel tag.
+        return False
+    if _match_concatenated_homerun_tags(text, recognized_panels) is not None:
+        return True
+    match = _HOMERUN_TAG_RE.search(text)
+    if match is None:
         return False
     if _normalize_tag(match.group("panel")) in recognized_panels:
         # A recognized panelboard by that name is real corroborating evidence.

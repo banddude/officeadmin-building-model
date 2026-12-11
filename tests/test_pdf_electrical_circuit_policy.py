@@ -228,3 +228,64 @@ def test_circuit_regex_requires_digit_and_ignores_prose_phrases():
         "CIRCUIT INDEX",
     ):
         assert _CIRCUIT_RE.search(prose) is None, prose
+
+
+def test_concatenated_homerun_tags_same_recognized_panel_combine_circuits() -> None:
+    """Adjacent homerun tags merged without whitespace resolve when panel is known."""
+    from oabm.importers.pdf_electrical.importer import (
+        _is_explicit_circuit_annotation,
+        _parse_explicit_circuit_tag,
+    )
+
+    panels = {"LP1", "LP2"}
+    schedule = {"LP1": {1, 2, 3, 5, 12}}
+    confirmed = {"LP1"}
+
+    assert _is_explicit_circuit_annotation("LP1- 2LP1- 3", recognized_panels=panels)
+    assert _parse_explicit_circuit_tag(
+        "LP1- 2LP1- 3",
+        recognized_panels=panels,
+        schedule_circuits=schedule,
+        confirmed_schedules=confirmed,
+    ) == ("LP1", (2, 3), None)
+
+    assert _parse_explicit_circuit_tag(
+        "LP1-12LP1-3",
+        recognized_panels=panels,
+        schedule_circuits=schedule,
+        confirmed_schedules=confirmed,
+    ) == ("LP1", (12, 3), None)
+
+    assert _parse_explicit_circuit_tag(
+        "LP1-1,3LP1-5",
+        recognized_panels=panels,
+        schedule_circuits=schedule,
+        confirmed_schedules=confirmed,
+    ) == ("LP1", (1, 3, 5), None)
+
+
+def test_concatenated_homerun_tags_fail_closed_on_conflict_or_malformed_list() -> None:
+    """Merged tags naming different panels or invalid separators must fail closed."""
+    from oabm.importers.pdf_electrical.importer import _parse_explicit_circuit_tag
+
+    panels = {"LP1", "LP2"}
+    assert _parse_explicit_circuit_tag(
+        "LP1-1LP2-3",
+        recognized_panels=panels,
+        schedule_circuits={},
+        confirmed_schedules=set(),
+    ) == (None, (), "conflicting_homerun_annotations")
+
+    assert _parse_explicit_circuit_tag(
+        "LP1-1/3LP1-5",
+        recognized_panels=panels,
+        schedule_circuits={},
+        confirmed_schedules=set(),
+    ) == ("LP1", (), "unparseable_circuit_list")
+
+    assert _parse_explicit_circuit_tag(
+        "2LP1-3",
+        recognized_panels=panels,
+        schedule_circuits={},
+        confirmed_schedules=set(),
+    ) == ("2LP1", (3,), "panel_id_not_recognized")

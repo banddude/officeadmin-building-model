@@ -209,3 +209,54 @@ def test_point_cloud_distance_and_sweep_match_scalar_reference() -> None:
         _point_cloud_distance(first, second)
     elapsed = time.perf_counter() - start
     assert elapsed < 1.0, f"100 point-cloud distance calls took {elapsed:.2f} s"
+
+
+
+def test_cluster_match_score_invokes_isotropic_sweep_at_most_once(
+    monkeypatch,
+) -> None:
+    """Isotropic sweep runs at most once per pair since it mirrors internally."""
+
+    import math
+    import oabm.importers.pdf_electrical.importer as imp
+
+    def square_cluster(
+        cx: float, cy: float, half: float, angle_deg: float
+    ) -> imp._VectorCluster:
+        rad = math.radians(angle_deg)
+        c, s = math.cos(rad), math.sin(rad)
+        corners = [(-half, -half), (half, -half), (half, half), (-half, half)]
+        pts = tuple((cx + x * c - y * s, cy + x * s + y * c) for x, y in corners)
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        bbox = (min(xs), min(ys), max(xs), max(ys))
+        vec = imp.PdfVectorPathObservation(
+            element_id=f"sq_{angle_deg}",
+            page=1,
+            points_pt=pts,
+            closed=True,
+        )
+        return imp._VectorCluster(
+            page=1,
+            vectors=(vec,),
+            bbox_pt=bbox,
+            center_pt=(cx, cy),
+            shape_signature=f"sig_{angle_deg}",
+            geometry_key=f"geom_{angle_deg}",
+        )
+
+    prototype = square_cluster(0.0, 0.0, 6.0, 0.0)
+    rotated = square_cluster(40.0, 40.0, 6.0, 35.0)
+
+    calls = 0
+    original = imp._isotropic_sweep_distance
+
+    def counting_sweep(cluster_cloud, prototype_cloud):
+        nonlocal calls
+        calls += 1
+        return original(cluster_cloud, prototype_cloud)
+
+    monkeypatch.setattr(imp, "_isotropic_sweep_distance", counting_sweep)
+    score = imp._cluster_match_score(rotated, prototype)
+    assert calls == 1, f"expected 1 isotropic sweep call, got {calls}"
+    assert score > 0.85

@@ -3400,35 +3400,49 @@ def _sweep_all_distances(
     the smallest angle exactly as the sequential scan did.
     """
     cos_theta, sin_theta = _sweep_rotation_trig_arrays()
-    x, y = first[:, 0][None, :], first[:, 1][None, :]
-    rx = x * cos_theta - y * sin_theta
-    ry = x * sin_theta + y * cos_theta
-    angle_count, first_count = rx.shape
+    angle_count = cos_theta.shape[0]
+    first_count = first.shape[0]
     second_count = second.shape[0]
-    rotated = np.empty((angle_count * first_count, 2), dtype=np.float64)
-    rotated[:, 0] = rx.ravel()
-    rotated[:, 1] = ry.ravel()
+    # Keep the temporary (batch, first_count, second_count) distance tensor
+    # inside L2 cache (~800 KB); clouds near 127 points otherwise spill L2/L3
+    # when all 72 sweep angles are materialized at once.
+    pair_count = max(1, first_count * second_count)
+    batch_size = max(1, min(angle_count, 100_000 // pair_count))
+    x, y = first[:, 0][None, :], first[:, 1][None, :]
     first_norm2 = (
         first[:, 0] * first[:, 0] + first[:, 1] * first[:, 1]
     )[None, :, None]
     second_norm2 = (
         second[:, 0] * second[:, 0] + second[:, 1] * second[:, 1]
     )[None, None, :]
-    sq_distances = (
-        first_norm2
-        + second_norm2
-        - 2.0 * (rotated @ second.T).reshape(angle_count, first_count, second_count)
-    )
-    first_to_second = np.sqrt(np.maximum(sq_distances.min(axis=2), 0.0))
-    second_to_first = np.sqrt(np.maximum(sq_distances.min(axis=1), 0.0))
-    chamfer = (
-        first_to_second.mean(axis=1) + second_to_first.mean(axis=1)
-    ) / 2.0
-    hausdorff = np.maximum(
-        first_to_second.max(axis=1),
-        second_to_first.max(axis=1),
-    )
-    return 0.55 * chamfer + 0.45 * hausdorff
+    second_t = second.T
+    result = np.empty(angle_count, dtype=np.float64)
+    for start in range(0, angle_count, batch_size):
+        stop = min(start + batch_size, angle_count)
+        chunk_angles = stop - start
+        c = cos_theta[start:stop]
+        s = sin_theta[start:stop]
+        rx = x * c - y * s
+        ry = x * s + y * c
+        rotated = np.empty((chunk_angles * first_count, 2), dtype=np.float64)
+        rotated[:, 0] = rx.ravel()
+        rotated[:, 1] = ry.ravel()
+        sq_distances = (
+            first_norm2
+            + second_norm2
+            - 2.0 * (rotated @ second_t).reshape(chunk_angles, first_count, second_count)
+        )
+        first_to_second = np.sqrt(np.maximum(sq_distances.min(axis=2), 0.0))
+        second_to_first = np.sqrt(np.maximum(sq_distances.min(axis=1), 0.0))
+        chamfer = (
+            first_to_second.mean(axis=1) + second_to_first.mean(axis=1)
+        ) / 2.0
+        hausdorff = np.maximum(
+            first_to_second.max(axis=1),
+            second_to_first.max(axis=1),
+        )
+        result[start:stop] = 0.55 * chamfer + 0.45 * hausdorff
+    return result
 
 
 @lru_cache(maxsize=512)
@@ -3644,6 +3658,7 @@ def _cluster_match_score(
         _cluster_shape_class(cluster) == "round"
         and _cluster_shape_class(prototype) == "round"
     )
+    needs_sweep = False
     for mirrored in (False, True):
         cluster_resampled = _resampled_point_cloud(cluster, mirrored=mirrored)
         cluster_aligned = _principal_axis_aligned_cloud(cluster_resampled)
@@ -3657,16 +3672,19 @@ def _cluster_match_score(
                 ),
             )
             continue
-        # The sweep runs only inside the ambiguous band: at or under the
-        # strong-score distance the pair has already decided, and sweeping
-        # cannot change a confirm.
-        if sweep_can_help and distance > _SWEEP_STRONG_DISTANCE:
-            swept = _isotropic_sweep_distance(
-                cluster_resampled,
-                prototype_cloud,
-            )
-            if swept is not None:
-                distance = min(distance, swept)
+        needs_sweep = True
+    # The sweep runs only inside the ambiguous band: at or under the
+    # strong-score distance the pair has already decided, and sweeping
+    # cannot change a confirm. `_isotropic_sweep_distance` already covers
+    # both unmirrored and mirrored orientations internally, so invoke it
+    # once using the unmirrored resampled cloud rather than once per mirror.
+    if needs_sweep and sweep_can_help and distance > _SWEEP_STRONG_DISTANCE:
+        swept = _isotropic_sweep_distance(
+            _resampled_point_cloud(cluster, mirrored=False),
+            prototype_cloud,
+        )
+        if swept is not None:
+            distance = min(distance, swept)
     return round(
         max(0.0, min(1.0, 1.0 - distance / _GLYPH_CHAMFER_DISTANCE_SCALE)),
         6,

@@ -2,6 +2,9 @@
 from __future__ import annotations
 import math
 import re
+
+_SHEET_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
+_NUMERIC_SHEET_SUFFIX_RE = re.compile(r'(.*?)([0-9]+)')
 import heapq
 import json
 from functools import lru_cache
@@ -161,7 +164,7 @@ def _plan_topology_pages(topology: Topology,drawing_bounds_mm, *, diagram_only=F
     -2, -3, etc. Reserved-ID collisions fail rather than silently renumbering.
     """
     def valid_id(value):
-        if not isinstance(value,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}',value):
+        if not isinstance(value,str) or not _SHEET_ID_RE.fullmatch(value):
             raise ValueError('single-line sheet ID requires 1-64 ASCII letters/digits/periods/underscores/hyphens')
         return value
     valid_id(first_sheet_id)
@@ -170,7 +173,7 @@ def _plan_topology_pages(topology: Topology,drawing_bounds_mm, *, diagram_only=F
     reserved=[valid_id(value).casefold() for value in reserved_sheet_ids]
     if len(set(reserved))!=len(reserved):
         raise ValueError('reserved sheet IDs must be unique ignoring case')
-    numeric=re.fullmatch(r'(.*?)([0-9]+)',first_sheet_id)
+    numeric=_NUMERIC_SHEET_SUFFIX_RE.fullmatch(first_sheet_id)
     def sheet_id(ordinal):
         if ordinal==0:identity=first_sheet_id
         elif numeric:
@@ -764,7 +767,7 @@ class _BusLayoutError(ValueError):
 
 
 def _refresh_page_bindings(result,topology,first_sheet_id,reserved_sheet_ids):
-    numeric=re.fullmatch(r'(.*?)([0-9]+)',first_sheet_id)
+    numeric=_NUMERIC_SHEET_SUFFIX_RE.fullmatch(first_sheet_id)
     reserved={key.casefold() for key in reserved_sheet_ids}
     homes={};occurrences=[];locations={};edges={e['id']:e for e in topology.connections}
     for ordinal,page in enumerate(result['pages']):
@@ -1087,7 +1090,7 @@ def _resolve_navigation(result,topology,bounds,regions,reserved_sheet_ids=()):
         l,t,r,b=regions['diagram'];capacity=int((b-t-48)/4.6)
         if capacity<1:raise ValueError('diagram region cannot hold a reference-index line')
         remaining=[line for value in index_entries.values() for line in wrap_mm(value,r-l-10,size=3.2)]
-        numeric=re.fullmatch(r'(.*?)([0-9]+)',result['first_sheet_id'])
+        numeric=_NUMERIC_SHEET_SUFFIX_RE.fullmatch(result['first_sheet_id'])
         added=[];reserved={key.casefold() for key in reserved_sheet_ids}
         while remaining:
             ordinal=len(pages);base=result['first_sheet_id']
@@ -1197,7 +1200,7 @@ def plan_pages(topology: Topology,drawing_bounds_mm, *, first_sheet_id='E601',re
             if grids:cells.append(grids[0]);pending.extend(key for grid in grids[1:] for key in grid['connection_ids'])
         if cells:
             page['feeder_grids']=cells
-    numeric=re.fullmatch(r'(.*?)([0-9]+)',first_sheet_id)
+    numeric=_NUMERIC_SHEET_SUFFIX_RE.fullmatch(first_sheet_id)
     def following_id(ordinal):
         if numeric:
             prefix,digits=numeric.groups();value=prefix+str(int(digits)+ordinal).zfill(len(digits))
@@ -1252,7 +1255,7 @@ def validate_precomputed_layout(layout,topology,drawing_bounds_mm):
     seen=[];equipment=set();ids=[]
     for page in layout.get('pages',[]):
         identity=page['id']
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}',identity):raise ValueError('precomputed layout has invalid sheet ID')
+        if not _SHEET_ID_RE.fullmatch(identity):raise ValueError('precomputed layout has invalid sheet ID')
         ids.append(identity.casefold());_regions(drawing_bounds_mm,page['effective_regions'])
         nodes={node['equipment_id'] for node in page['nodes']}
         if not nodes<=known:raise ValueError('precomputed layout references unknown canonical equipment')

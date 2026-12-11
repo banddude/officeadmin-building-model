@@ -1,6 +1,7 @@
 """Read-only panel facts and supplied connected-load arithmetic, never demand."""
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -79,9 +80,20 @@ def _scopes(data):
     return data
 
 
+@lru_cache(maxsize=128)
+def _dataclass_field_names(cls: type) -> frozenset[str]:
+    return frozenset(f.name for f in fields(cls))
+
+
 def _scope_exists(owner, path):
     for part in path.split("."):
-        if is_dataclass(owner) and part in {f.name for f in fields(owner)}:
+        owner_type = type(owner)
+        if owner_type is dict:
+            if part in owner:
+                owner = owner[part]
+            else:
+                return False
+        elif owner_type is not type and hasattr(owner_type, "__dataclass_fields__") and part in _dataclass_field_names(owner_type):
             owner = getattr(owner, part)
         elif isinstance(owner, dict) and part in owner:
             owner = owner[part]
@@ -198,13 +210,25 @@ class SourceSnapshot:
 
     @classmethod
     def capture(cls, collection, entity):
-        return cls.from_source_data(collection,_portable(entity))
+        return cls.from_source_data(collection, _encode(entity))
 
     @classmethod
-    def from_source_data(cls,collection,data):
-        normalized=_scopes(_portable(_decode_source_entity(collection,data)))
-        digest=hashlib.sha256(_json({'collection':collection,'entity':normalized}).encode()).hexdigest()
-        return cls(collection=collection,entity=normalized,content_fingerprint=digest)
+    def from_source_data(cls, collection, data):
+        if not isinstance(collection, str) or collection not in ENTITY_TYPES or not isinstance(data, dict):
+            raise ContractError("source snapshot requires a registered collection and object")
+        decoded = _decode_source_entity(collection, data)
+        for record in decoded.provenance:
+            for path in record.scope_paths or ():
+                if not _scope_exists(decoded, path):
+                    raise ContractError("source evidence names an unknown owner-relative field")
+        normalized = _scopes(_portable(decoded))
+        _validate_json_value(normalized)
+        digest = hashlib.sha256(_json({'collection': collection, 'entity': normalized}).encode()).hexdigest()
+        snapshot = object.__new__(cls)
+        object.__setattr__(snapshot, "collection", collection)
+        object.__setattr__(snapshot, "entity", normalized)
+        object.__setattr__(snapshot, "content_fingerprint", digest)
+        return snapshot
 
 
 def _missing(circuit):

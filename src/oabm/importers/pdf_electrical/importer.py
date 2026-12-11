@@ -1796,12 +1796,14 @@ def extract_pdf(path: str | Path, *, source_id: str | None = None) -> PdfElectri
     )
 
 
-_PANEL_RE = re.compile(r"\b(?:PANEL|PNL)\s+(?P<tag>[A-Z][A-Z0-9_.-]*)\b", re.IGNORECASE)
+_PANEL_RE = re.compile(r"\b(?:PANEL|PNL)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?\b", re.IGNORECASE)
 # A prose mention such as "panel located ..." is not equipment identity.
-# Only a standalone label or a label followed by explicit electrical ratings
-# can materialize a panelboard from text. Circuit callouts are handled below.
+# Only a standalone label (optionally prefixed with a CAD status marker such as
+# "(E)" or "(N)") or a label followed by explicit electrical ratings can
+# materialize a panelboard from text. Circuit callouts are handled below.
 _PANEL_EQUIPMENT_RE = re.compile(
-    r"\s*(?:PANEL|PNL)\s+(?P<tag>[A-Z][A-Z0-9_.-]*)"
+    r"\s*(?:\([A-Z]{1,4}\)\s*|(?:EXISTING|NEW|FUTURE|RELOCATED)\s+)?"
+    r"(?:PANEL|PNL)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?"
     r"(?:\s+\d+(?:/\d+)?\s*V)?(?:\s+[123]\s*PH)?(?:\s+\d+\s*A)?\s*",
     re.IGNORECASE,
 )
@@ -1810,17 +1812,26 @@ _PANEL_PROSE_TAGS = frozenset({
     "LOCATIONS", "OF", "ON", "SCHEDULE", "SHOWN", "THE", "TO", "WITH",
 })
 _PANEL_BARE_TAGS = frozenset({
-    "D", "DP", "EDP", "EP", "H", "HP", "L", "LP", "M", "MDP", "MP",
-    "P", "PP", "R", "RP", "S", "SP", "UPS",
+    "A", "B", "C", "D", "DP", "E", "EDP", "EP", "F", "G", "H", "HP",
+    "K", "L", "LP", "M", "MDP", "MP", "N", "P", "PP", "R", "RP", "S",
+    "SP", "UPS",
 })
-_PANEL_NUMBERED_TAG_RE = re.compile(r"[A-Z]{1,4}[-_.]?\d+[A-Z0-9_.-]*")
+_PANEL_NUMBERED_TAG_RE = re.compile(
+    r"(?:[A-Z]{1,4}[-_.]?\d+[A-Z0-9_.-]*|\d+[A-Z][A-Z0-9_.-]*)"
+)
 _EQUIPMENT_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\s+(?P<tag>[A-Z][A-Z0-9_.-]*)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag>[A-Z][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            re.IGNORECASE,
+        ),
         "switchboard",
     ),
     (
-        re.compile(r"\b(?:XFMR|TRANSFORMER)\s+(?P<tag>[A-Z][A-Z0-9_.-]*)\b", re.IGNORECASE),
+        re.compile(
+            r"\b(?:XFMR|TRANSFORMER)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag>[A-Z][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            re.IGNORECASE,
+        ),
         "transformer",
     ),
 )

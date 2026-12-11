@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
+from oabm.electrical._portable import portable_json
 import math
 import re
 from typing import Any, Mapping, Sequence
@@ -105,7 +106,7 @@ class PanelScheduleReview:
         data["rows"] = sorted(data["rows"], key=lambda row: row["circuit_number"])
         for row in data["rows"]:
             row["load_element_ids"] = sorted(row["load_element_ids"])
-        return json.loads(json.dumps(data, sort_keys=True, allow_nan=False))
+        return portable_json(data)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> PanelScheduleReview:

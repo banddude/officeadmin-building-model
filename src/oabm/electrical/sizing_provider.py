@@ -186,11 +186,11 @@ def _size_circuit(model_id, model_sha256, circuit_id, solver_input, provider):
         return {'version':'sizing-result-v1', 'purpose':'proposed_only', 'model_id':model_id, 'model_sha256':model_sha256, 'circuit_id':circuit_id, 'request_digest':digest, 'request_payload':payload, 'inputs':solver_input, 'status':'unsupported', 'limitations':['This boundary does not represent all required details for the selected circuit arrangement.']}
     # Copy the request: an in-process provider must not mutate the caller's
     # inputs or the evidence used to verify its response.
-    request_copy = json.loads(json.dumps(request, allow_nan=False))
+    request_copy = portable_json(request)
     result = provider(request_copy)
     if not isinstance(result, dict) or 'target_mapping' in result:
         raise ValueError('invalid or pre-mapped provider response')
-    result = json.loads(json.dumps(result, allow_nan=False))
+    result = portable_json(result)
     try:
         _RESPONSE.validate(result)
     except ValidationError:

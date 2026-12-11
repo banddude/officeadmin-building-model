@@ -37,7 +37,7 @@ def _material(value):
 
 def preview(model, proposal):
     if not isinstance(model, BuildingModel): raise TypeError('expected a canonical model')
-    proposal = json.loads(json.dumps(proposal, allow_nan=False))
+    proposal = portable_json(proposal)
     _validate(_RESPONSE, proposal, 'sizing proposal')
     snapshot = model.to_json(indent=None)
     detached = BuildingModel.from_json(snapshot)

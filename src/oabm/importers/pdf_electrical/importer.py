@@ -538,6 +538,12 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "luminaire",
         0.91,
     ),
+    SymbolRule(
+        r"\b(?:OCCUPANCY|VACANCY)\s+SENSORS?\b",
+        "device",
+        "occupancy_sensor",
+        0.96,
+    ),
     SymbolRule(r"\b(?:DISCONNECT|DISC)\b", "device", "disconnect", 0.92),
     SymbolRule(r"\b(?:SWITCH|SW)\b", "device", "switch", 0.75),
     # Dimmer racks and panels are equipment, not switch legend rows.
@@ -3061,6 +3067,7 @@ _LIGHTING_SWITCH_CODES: Mapping[str, tuple[str, str]] = {
     "S4": ("switch", "four_way"),
     "SD": ("switch", "dimmer"),
     "OS": ("occupancy_sensor", "occupancy_sensor"),
+    "OCC": ("occupancy_sensor", "occupancy_sensor"),
 }
 # A switch-code legend row is a switch prototype only when its own description
 # names a switching device. S1/S2/S3 are also common strip-fixture type tags.

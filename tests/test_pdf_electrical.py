@@ -8314,3 +8314,25 @@ def test_multiple_disjoint_titled_legends_on_same_page_do_not_emit_false_devices
     model = ElectricalPdfImporter().import_document(doc)
     assert model.electrical_devices == ()
     assert model.electrical_equipment == ()
+def test_occupancy_and_vacancy_sensor_legend_rules_and_occ_code() -> None:
+    """Occupancy/vacancy sensor legend rows should classify as occupancy_sensor,
+    and OCC should be recognized alongside OS in lighting switch codes."""
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _LIGHTING_SWITCH_CODES,
+        _classify_semantic_text,
+    )
+
+    occ_cls, _ = _classify_semantic_text(
+        "CEILING MOUNTED OCCUPANCY SENSOR", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
+    )
+    assert occ_cls is not None
+    assert occ_cls[:2] == ("device", "occupancy_sensor")
+
+    vac_cls, _ = _classify_semantic_text(
+        "WALL VACANCY SENSOR", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
+    )
+    assert vac_cls is not None
+    assert vac_cls[:2] == ("device", "occupancy_sensor")
+
+    assert _LIGHTING_SWITCH_CODES["OCC"] == ("occupancy_sensor", "occupancy_sensor")

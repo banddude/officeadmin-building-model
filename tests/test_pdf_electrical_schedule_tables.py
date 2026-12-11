@@ -282,3 +282,62 @@ def test_schedule_inside_sheet_border_selects_innermost_table(tmp_path):
     assert not unresolved
     assert rows[(1, "F-1")].fields == {"tag": "F-1", "description": "2X4 TROFFER"}
     assert rows[(1, "F-2")].fields == {"tag": "F-2", "description": "WALL SCONCE"}
+
+
+def test_unruled_column_header_row_projects_onto_ruled_body_columns(tmp_path):
+    """A ruled schedule whose column-header row omits vertical dividers projects
+    header labels onto the body's observed column grid and resolves PRODUCT CODE
+    + TYPE as tag + description."""
+    path = tmp_path / "unruled-header-row.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=620, height=400)
+    # 4-column schedule: x = [40, 120, 320, 420, 560], y = [200, 230, 260, 290, 320, 350]
+    # Vertical dividers ONLY in body rows (y=200..290); header row (y=290..320)
+    # and title row (y=320..350) have only the outer frame.
+    commands = [
+        "0.7 w",
+        "40 200 520 150 re S",
+        "40 320 m 560 320 l S",
+        "40 290 m 560 290 l S",
+        "40 260 m 560 260 l S",
+        "40 230 m 560 230 l S",
+        # Body-only vertical column rulings
+        "120 200 m 120 290 l S",
+        "320 200 m 320 290 l S",
+        "420 200 m 420 290 l S",
+        # Title banner
+        "BT /F1 9 Tf 180 330 Td (LIGHTING FIXTURES SCHEDULE) Tj ET",
+        # Unruled column-header row emitted in one native text callback
+        "BT /F1 9 Tf 48 300 Td (Product Code) Tj 82 0 Td (Type) Tj 198 0 Td (Count) Tj 102 0 Td (Color) Tj ET",
+        # Ruled body rows
+        "BT /F1 9 Tf 48 270 Td (F1) Tj 82 0 Td (2X4 RECESSED TROFFER) Tj 198 0 Td (12) Tj 102 0 Td (WHITE) Tj ET",
+        "BT /F1 9 Tf 48 240 Td (F2) Tj 82 0 Td (WALL SCONCE) Tj 198 0 Td (4) Tj 102 0 Td (BRONZE) Tj ET",
+        "BT /F1 9 Tf 48 210 Td (F3) Tj 82 0 Td (PENDANT LIGHT) Tj 198 0 Td (6) Tj 102 0 Td (BLACK) Tj ET",
+    ]
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
+    })
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(commands).encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+    document = extract_pdf(path)
+    rows, _, unresolved, meta = _parse(document)
+    assert not unresolved
+    assert len(meta) == 1
+    assert set(rows) == {(1, "F1"), (1, "F2"), (1, "F3")}
+    assert rows[(1, "F1")].fields == {
+        "tag": "F1",
+        "description": "2X4 RECESSED TROFFER",
+        "quantity": "12",
+        "finish_color": "WHITE",
+    }
+    assert rows[(1, "F2")].fields["description"] == "WALL SCONCE"
+    assert rows[(1, "F3")].fields["finish_color"] == "BLACK"

@@ -3052,6 +3052,8 @@ _LIGHTING_SCHEDULE_HEADER_ALIASES: Mapping[str, str] = {
     "TAG": "tag",
     "MARK": "tag",
     "FIXTURE TYPE": "tag",
+    "PRODUCT CODE": "tag",
+    "CODE": "tag",
     "DESCRIPTION": "description",
     "DESC": "description",
     "LAMP": "lamp",
@@ -3068,9 +3070,12 @@ _LIGHTING_SCHEDULE_HEADER_ALIASES: Mapping[str, str] = {
     "LOCATION": "location",
     "LAMP WATTAGE": "lamp_wattage",
     "FINISH COLOR": "finish_color",
+    "COLOR": "finish_color",
     "QUANTITY": "quantity",
     "QTY": "quantity",
+    "COUNT": "quantity",
     "NOTES": "notes",
+    "COMMENTS": "notes",
 }
 
 
@@ -7764,8 +7769,26 @@ def _lighting_rows_from_ruled_tables(
     rows = table.get("rows", ())
     header_candidates = []
     for index, cells in enumerate(rows):
-        keys = [_lighting_schedule_header_key(str(cell.get("text", "")))
-                if cell else None for cell in cells]
+        normalized_cells = [
+            _normalize_legend_alias(str(cell.get("text", "")))
+            if cell
+            else ""
+            for cell in cells
+        ]
+        keys = [
+            _lighting_schedule_header_key(raw) if raw else None
+            for raw in normalized_cells
+        ]
+        if "description" not in keys and "TYPE" in normalized_cells:
+            has_explicit_code_tag = any(
+                key == "tag" and raw != "TYPE"
+                for key, raw in zip(keys, normalized_cells)
+            )
+            if has_explicit_code_tag:
+                keys = [
+                    "description" if raw == "TYPE" else key
+                    for key, raw in zip(keys, normalized_cells)
+                ]
         if "tag" in keys and "description" in keys:
             header_candidates.append((index, keys))
     if len(header_candidates) != 1:

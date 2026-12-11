@@ -383,8 +383,26 @@ def _ensure_finite(value: float, label: str) -> None:
 def _vector3(value: object, label: str) -> Vertex3:
     if type(value) is tuple and len(value) == 3:
         rx, ry, rz = value
+        if (
+            type(rx) is float
+            and type(ry) is float
+            and type(rz) is float
+            and math.isfinite(rx)
+            and math.isfinite(ry)
+            and math.isfinite(rz)
+        ):
+            return value
     elif hasattr(value, "x") and hasattr(value, "y") and hasattr(value, "z"):
         rx, ry, rz = value.x, value.y, value.z
+        if (
+            type(rx) is float
+            and type(ry) is float
+            and type(rz) is float
+            and math.isfinite(rx)
+            and math.isfinite(ry)
+            and math.isfinite(rz)
+        ):
+            return (rx, ry, rz)
     elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)) and len(value) == 3:
         rx, ry, rz = value[0], value[1], value[2]
     else:
@@ -405,13 +423,27 @@ def _quaternion_xyzw(value: object, label: str) -> QuaternionXYWZ:
         rx, ry, rz, rw = value[0], value[1], value[2], value[3]
     else:
         raise GeometryInputError(f"{label} must be an xyzw quaternion")
-    x = _finite_number(rx, label)
-    y = _finite_number(ry, label)
-    z = _finite_number(rz, label)
-    w = _finite_number(rw, label)
+    if (
+        type(rx) is float
+        and type(ry) is float
+        and type(rz) is float
+        and type(rw) is float
+        and math.isfinite(rx)
+        and math.isfinite(ry)
+        and math.isfinite(rz)
+        and math.isfinite(rw)
+    ):
+        x, y, z, w = rx, ry, rz, rw
+    else:
+        x = _finite_number(rx, label)
+        y = _finite_number(ry, label)
+        z = _finite_number(rz, label)
+        w = _finite_number(rw, label)
     norm = math.hypot(x, y, z, w)
     if not math.isfinite(norm) or norm == 0.0 or abs(norm - 1.0) > 1e-5:
         raise GeometryInputError(f"{label} must be normalized")
+    if norm == 1.0:
+        return (x, y, z, w)
     inv = 1.0 / norm
     return (x * inv, y * inv, z * inv, w * inv)
 

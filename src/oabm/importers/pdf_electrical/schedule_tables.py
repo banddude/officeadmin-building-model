@@ -124,19 +124,37 @@ def extract_schedule_tables(
                     # A visitor may emit an entire row in one text callback.
                     # Its baseline identifies the row, while the observed grid
                     # (not the parent's initial x) identifies individual cells.
-                    parents = sorted(
-                        item.element_id for item in texts
-                        if item.page == number
-                        and bbox[0] - 1 <= item.x_pt <= bbox[2] + 1
-                        and cell_bbox[1] - 1 <= item.y_pt <= cell_bbox[3] + 1
-                        and text and text in _clean(item.text)
-                    )
-                    if len(parents) > 1:
-                        parents = [source_id for source_id in parents
-                                   if any(item.element_id == source_id
-                                          and x0 <= item.x_pt <= x1
-                                          for item in texts)]
-                    return {
+                    def _find_line_parents(fragment: str) -> list[str]:
+                        matched = sorted(
+                            item.element_id for item in texts
+                            if item.page == number
+                            and bbox[0] - 1 <= item.x_pt <= bbox[2] + 1
+                            and cell_bbox[1] - 1 <= item.y_pt <= cell_bbox[3] + 1
+                            and fragment and fragment in _clean(item.text)
+                        )
+                        if len(matched) > 1:
+                            matched = [source_id for source_id in matched
+                                       if any(item.element_id == source_id
+                                              and x0 <= item.x_pt <= x1
+                                              for item in texts)]
+                        return matched
+
+                    parents = _find_line_parents(text)
+                    text_lines: list[str] = []
+                    if not parents and text:
+                        raw_lines = [_clean(line) for line in (value or "").splitlines() if _clean(line)]
+                        if len(raw_lines) >= 2:
+                            line_parents: list[str] = []
+                            for line in raw_lines:
+                                found = _find_line_parents(line)
+                                if len(found) != 1:
+                                    line_parents = []
+                                    break
+                                line_parents.append(found[0])
+                            if line_parents and len(set(line_parents)) == len(line_parents):
+                                parents = line_parents
+                                text_lines = raw_lines
+                    cell_dict: dict[str, Any] = {
                         "element_id": f"{table_id}:r{row_index}:c{column}",
                         "text": text,
                         "evidence_kind": "derived-cell",
@@ -144,6 +162,9 @@ def extract_schedule_tables(
                         "bbox_pt": cell_bbox,
                         "source_element_ids": parents,
                     }
+                    if text_lines:
+                        cell_dict["text_lines"] = text_lines
+                    return cell_dict
 
                 from pdfplumber.utils import extract_text as _extract_chars_text
 

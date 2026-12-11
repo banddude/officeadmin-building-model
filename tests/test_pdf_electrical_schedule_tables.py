@@ -341,3 +341,60 @@ def test_unruled_column_header_row_projects_onto_ruled_body_columns(tmp_path):
     }
     assert rows[(1, "F2")].fields["description"] == "WALL SCONCE"
     assert rows[(1, "F3")].fields["finish_color"] == "BLACK"
+
+
+def test_multiline_wrapped_schedule_cell_binds_to_native_line_sources(tmp_path):
+    """A ruled schedule cell whose text wraps across two native text observations
+    inside the cell binds each line to its native observation and resolves cleanly."""
+    path = tmp_path / "wrapped-cell.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=520, height=340)
+    commands = [
+        "0.7 w",
+        "40 160 440 150 re S",
+        "40 280 m 480 280 l S",
+        "40 250 m 480 250 l S",
+        "40 205 m 480 205 l S",
+        "140 160 m 140 280 l S",
+        "BT /F1 9 Tf 150 290 Td (LIGHTING FIXTURE SCHEDULE) Tj ET",
+        "BT /F1 9 Tf 48 260 Td (MARK) Tj 100 0 Td (DESCRIPTION) Tj ET",
+        # Row 1: single-line cell
+        "BT /F1 9 Tf 48 224 Td (A1) Tj 100 0 Td (LINEAR STRIP) Tj ET",
+        # Row 2: two-line wrapped description in two native text callbacks
+        "BT /F1 9 Tf 48 188 Td (B2) Tj 100 0 Td (RECESSED CAN) Tj ET",
+        "BT /F1 9 Tf 148 172 Td (DAMP RATED) Tj ET",
+    ]
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
+    })
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(commands).encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+    document = extract_pdf(path)
+    rows, _, unresolved, _ = _parse(document)
+    assert not unresolved
+    assert set(rows) == {(1, "A1"), (1, "B2")}
+    assert rows[(1, "B2")].fields == {"tag": "B2", "description": "RECESSED CAN DAMP RATED"}
+    assert len(rows[(1, "B2")].source_element_ids) == 2
+
+    # Fail-closed: stripping text_lines from a multi-source cell rejects the row.
+    damaged = deepcopy(document.page_provenance[1]["lighting_schedule_tables"])
+    for cell in damaged[0]["rows"][-1]:
+        if cell and "text_lines" in cell:
+            del cell["text_lines"]
+    from oabm.importers.pdf_electrical.importer import _detect_lighting_fixture_schedules
+    rows_damaged, _, unres_damaged, _ = _detect_lighting_fixture_schedules(
+        document.texts, table_evidence=damaged,
+    )
+    assert (1, "B2") not in rows_damaged
+    assert [item["reason_code"] for item in unres_damaged] == [
+        "lighting_schedule_cell_source_unresolved"
+    ]

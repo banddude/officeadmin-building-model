@@ -9205,6 +9205,144 @@ def _lighting_shape_class_guard(
     )
 
 
+
+def _is_boxed_lighting_tag_prototype(entry: _LightingLegendEntry) -> bool:
+    """Return True when a lighting legend entry's prototype is a callout box enclosing its tag."""
+    if _cluster_shape_class(entry.prototype) != "polygonal":
+        return False
+    x0, y0, x1, y1 = entry.prototype.bbox_pt
+    width = x1 - x0
+    height = y1 - y0
+    if not (5.0 <= width <= _GLYPH_PATH_MAX_EXTENT_PT and 5.0 <= height <= _GLYPH_PATH_MAX_EXTENT_PT):
+        return False
+    return (
+        x0 - 2.0 <= entry.label.x_pt <= x1 + 2.0
+        and y0 - 2.0 <= entry.label.y_pt <= y1 + 2.0
+    )
+
+
+def _index_callout_box_vectors(
+    vectors: Sequence[PdfVectorPathObservation],
+    *,
+    pages: set[int],
+    excluded_vector_ids: set[str],
+) -> dict[
+    int,
+    tuple[
+        list[tuple[float, float, float, float, PdfVectorPathObservation]],
+        list[tuple[float, float, float, PdfVectorPathObservation]],
+        list[tuple[float, float, float, PdfVectorPathObservation]],
+    ],
+]:
+    """Index small closed axis-aligned rectangles and 2-point axis-aligned segments per page."""
+    by_page: dict[
+        int,
+        tuple[
+            list[tuple[float, float, float, float, PdfVectorPathObservation]],
+            list[tuple[float, float, float, PdfVectorPathObservation]],
+            list[tuple[float, float, float, PdfVectorPathObservation]],
+        ],
+    ] = {}
+    for vector in vectors:
+        if vector.page not in pages or vector.element_id in excluded_vector_ids:
+            continue
+        x0, y0, x1, y1 = _vector_bbox(vector)
+        width = x1 - x0
+        height = y1 - y0
+        if width > _GLYPH_PATH_MAX_EXTENT_PT or height > _GLYPH_PATH_MAX_EXTENT_PT:
+            continue
+        closed_rects, h_segs, v_segs = by_page.setdefault(vector.page, ([], [], []))
+        if len(vector.points_pt) == 2:
+            if height <= 0.5 and width >= 5.0:
+                h_segs.append((y0, x0, x1, vector))
+            elif width <= 0.5 and height >= 5.0:
+                v_segs.append((x0, y0, y1, vector))
+        elif vector.closed and width >= 5.0 and height >= 5.0:
+            closed_rects.append((x0, y0, x1, y1, vector))
+    return by_page
+
+
+def _enclosing_callout_box_cluster(
+    observation: PdfTextObservation,
+    *,
+    prototype: _VectorCluster,
+    page_index: tuple[
+        list[tuple[float, float, float, float, PdfVectorPathObservation]],
+        list[tuple[float, float, float, PdfVectorPathObservation]],
+        list[tuple[float, float, float, PdfVectorPathObservation]],
+    ] | None,
+) -> _VectorCluster | None:
+    """Recover a small axis-aligned callout box directly enclosing a boxed lighting tag.
+
+    On reflected ceiling plans where boxed fixture tags sit directly on top of
+    ceiling-grid or luminaire linework, bbox-overlap clustering can fuse the
+    tag box into the larger surrounding fixture or grid and drop or distort it.
+    This helper only runs when the sheet's own lighting legend defines a
+    boxed-tag prototype for that tag, and returns the exact source rectangle
+    vectors so downstream shape scoring still verifies the match.
+    """
+    if page_index is None:
+        return None
+    px0, py0, px1, py1 = prototype.bbox_pt
+    proto_w = px1 - px0
+    proto_h = py1 - py0
+    if proto_w <= 0.0 or proto_h <= 0.0:
+        return None
+    min_w, max_w = proto_w * 0.5, min(_GLYPH_PATH_MAX_EXTENT_PT, proto_w * 2.0)
+    min_h, max_h = proto_h * 0.5, min(_GLYPH_PATH_MAX_EXTENT_PT, proto_h * 2.0)
+    tx, ty = observation.x_pt, observation.y_pt
+    closed_rects, h_segs, v_segs = page_index
+
+    candidates: list[tuple[float, tuple[PdfVectorPathObservation, ...]]] = []
+    for x0, y0, x1, y1, vector in closed_rects:
+        w = x1 - x0
+        h = y1 - y0
+        if min_w <= w <= max_w and min_h <= h <= max_h and x0 - 2.0 <= tx <= x1 + 2.0 and y0 - 2.0 <= ty <= y1 + 2.0:
+            candidates.append((w * h, (vector,)))
+
+    cand_h = [
+        seg for seg in h_segs
+        if seg[1] - 3.0 <= tx <= seg[2] + 3.0
+        and abs(seg[0] - ty) <= max_h + 2.0
+        and min_w <= seg[2] - seg[1] <= max_w
+    ]
+    cand_v = [
+        seg for seg in v_segs
+        if seg[1] - 3.0 <= ty <= seg[2] + 3.0
+        and abs(seg[0] - tx) <= max_w + 2.0
+        and min_h <= seg[2] - seg[1] <= max_h
+    ]
+    for i in range(len(cand_h)):
+        y_a, x0_a, x1_a, vec_a = cand_h[i]
+        for j in range(i + 1, len(cand_h)):
+            y_b, x0_b, x1_b, vec_b = cand_h[j]
+            if abs(x0_a - x0_b) > 1.0 or abs(x1_a - x1_b) > 1.0:
+                continue
+            ylo, yhi = (y_a, y_b) if y_a <= y_b else (y_b, y_a)
+            h = yhi - ylo
+            w = x1_a - x0_a
+            if not (min_h <= h <= max_h and ylo - 2.0 <= ty <= yhi + 2.0):
+                continue
+            left_v = next(
+                (s[3] for s in cand_v if abs(s[0] - x0_a) <= 1.0 and abs(s[1] - ylo) <= 1.0 and abs(s[2] - yhi) <= 1.0),
+                None,
+            )
+            if left_v is None:
+                continue
+            right_v = next(
+                (s[3] for s in cand_v if abs(s[0] - x1_a) <= 1.0 and abs(s[1] - ylo) <= 1.0 and abs(s[2] - yhi) <= 1.0),
+                None,
+            )
+            if right_v is None:
+                continue
+            candidates.append((w * h, (vec_a, vec_b, left_v, right_v)))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], tuple(v.element_id for v in item[1])))
+    return _make_vector_cluster(candidates[0][1])
+
+
 def _lighting_shape_support(
     cluster: _VectorCluster,
     entries: Sequence[_LightingLegendEntry],
@@ -9556,6 +9694,28 @@ def _recognize_lighting(
     for page_key, page_entries in fixture_entries_by_page.items():
         for entry in page_entries:
             fixture_entry_by_page_tag.setdefault((page_key, entry.tag), entry)
+    boxed_tag_entries: dict[tuple[int, str], _LightingLegendEntry] = {
+        key: entry
+        for key, entry in fixture_entry_by_page_tag.items()
+        if _is_boxed_lighting_tag_prototype(entry)
+    }
+    prototype_vector_ids: set[str] = {
+        vid
+        for entry in fixture_entry_by_page_tag.values()
+        for vid in entry.prototype.source_element_ids
+    }
+    callout_box_index = (
+        _index_callout_box_vectors(
+            vectors,
+            pages={page for page, _tag in boxed_tag_entries},
+            excluded_vector_ids=prototype_vector_ids,
+        )
+        if boxed_tag_entries
+        else {}
+    )
+    field_cluster_keys: set[tuple[int, str]] = {
+        (cluster.page, cluster.geometry_key) for cluster in field_clusters
+    }
 
     tag_leader_evidence: dict[tuple[str, str], dict[str, Any]] = {}
     assignments: dict[tuple[int, str], list[tuple[PdfTextObservation, str]]] = {}
@@ -9568,6 +9728,21 @@ def _recognize_lighting(
         tag = _normalize_lighting_tag(observation.text)
         if tag is None or tag not in fixture_tags_by_page.get(observation.page, set()):
             continue
+        boxed_entry = boxed_tag_entries.get((observation.page, tag))
+        if boxed_entry is not None and (observation.page, tag) not in category_bindings:
+            box_cluster = _enclosing_callout_box_cluster(
+                observation,
+                prototype=boxed_entry.prototype,
+                page_index=callout_box_index.get(observation.page),
+            )
+            if box_cluster is not None:
+                box_key = (box_cluster.page, box_cluster.geometry_key)
+                if box_key not in field_cluster_keys:
+                    field_cluster_keys.add(box_key)
+                    field_clusters.append(box_cluster)
+                    field_clusters_by_page.setdefault(box_cluster.page, []).append(box_cluster)
+                assignments.setdefault(box_key, []).append((observation, tag))
+                continue
         nearby = [
             cluster
             for cluster in field_clusters_by_page.get(observation.page, ())

@@ -125,10 +125,12 @@ def source_branch_evidence(document, *, page):
             sample = candidates[0]
             rows.append((_style(sample), classification,
                          (headings[0].element_id, text.element_id, sample.element_id)))
+    rows_by_style: dict[tuple, list[tuple]] = {}
+    for row in rows:
+        rows_by_style.setdefault(row[0], []).append(row)
     claims = []
     for vector in sorted(vectors, key=lambda v: v.element_id):
-        matching = [row for row in rows if row[0] == _style(vector)
-                    and in_frame(vector.points_pt)]
+        matching = rows_by_style.get(_style(vector), ()) if in_frame(vector.points_pt) else ()
         meanings = {row[1] for row in matching}
         classification = (next(iter(meanings)) if len(meanings) == 1 else
                           "conflicting" if meanings else "unresolved")

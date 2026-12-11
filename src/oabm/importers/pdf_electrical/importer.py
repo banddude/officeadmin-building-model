@@ -428,8 +428,8 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.94,
     ),
     SymbolRule(
-        r"^(?!.*\b(?:COMBINATION|STARTERS?|PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD|FUSE|FUSED)\b)"
-        r".*\bCIRCUIT\s+BREAKERS?\b",
+        r"^(?!.*\b(?:COMBINATION|STARTERS?|PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD)\b)"
+        r".*\b(?:CIRCUIT|MAIN|FEEDER|BRANCH|FUSED|MOLDED\s+CASE)\s+BREAKERS?\b",
         "equipment",
         "breaker",
         0.94,

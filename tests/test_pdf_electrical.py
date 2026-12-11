@@ -8336,3 +8336,49 @@ def test_occupancy_and_vacancy_sensor_legend_rules_and_occ_code() -> None:
     assert vac_cls[:2] == ("device", "occupancy_sensor")
 
     assert _LIGHTING_SWITCH_CODES["OCC"] == ("occupancy_sensor", "occupancy_sensor")
+
+
+def test_unframed_legend_symbol_column_excludes_unpaired_clusters():
+    """An unpaired glyph sitting inside an unframed title-matched legend's symbol
+    column must be excluded as unresolved legend linework rather than emitted as a
+    placed field device, while genuine field devices outside the legend still match."""
+    def _square(eid: str, x: float, y: float, size: float = 10.0) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x, y), (x + size, y), (x + size, y + size), (x, y + size), (x, y)),
+            closed=True,
+        )
+
+    def _triangle(eid: str, x: float, y: float, size: float = 10.0) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x, y), (x + size, y), (x + size / 2.0, y + size), (x, y)),
+            closed=True,
+        )
+
+    doc = PdfElectricalDocument(
+        source_id="synthetic:unframed-legend-column",
+        page_count=1,
+        texts=(
+            PdfTextObservation(element_id="p1:t0", page=1, text="ELECTRICAL LEGEND", x_pt=40.0, y_pt=300.0, font_size_pt=12.0),
+            PdfTextObservation(element_id="p1:t1", page=1, text="DUPLEX RECEPTACLE", x_pt=70.0, y_pt=270.0, font_size_pt=9.0),
+            PdfTextObservation(element_id="p1:t2", page=1, text="WALL SWITCH", x_pt=70.0, y_pt=210.0, font_size_pt=9.0),
+        ),
+        vectors=(
+            # Legend row 1 prototype at (40, 266)
+            _square("p1:v1", 40.0, 266.0),
+            # Unpaired legend sample sitting right between row 1 and row 2 in the symbol column
+            _square("p1:v2", 40.0, 236.0),
+            # Legend row 2 prototype at (40, 206)
+            _triangle("p1:v3", 40.0, 206.0),
+            # Genuine installed field device far outside the legend
+            _square("p1:v4", 320.0, 240.0),
+        ),
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    assert len(model.electrical_devices) == 1
+    assert model.electrical_devices[0].device_type == "receptacle_duplex"
+    pos = model.electrical_devices[0].attributes["pdf_electrical"]["source_position_pt"]
+    assert pos["x"] > 300.0

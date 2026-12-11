@@ -10216,38 +10216,62 @@ def _recognize_legend_shapes(
         for region in regions
         if region.table_bbox_pt is not None
     }
+    legend_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    unframed_symbol_columns_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    for region in regions:
+        if region.table_bbox_pt is not None:
+            legend_boxes_by_page.setdefault(region.page, []).append(region.table_bbox_pt)
+        elif len(region.rows) >= 2:
+            sym_x0 = min(row.cluster.bbox_pt[0] for row in region.rows)
+            sym_x1 = max(row.cluster.bbox_pt[2] for row in region.rows)
+            sym_y0 = min(row.cluster.bbox_pt[1] for row in region.rows)
+            sym_y1 = max(row.cluster.bbox_pt[3] for row in region.rows)
+            if (
+                region.heading is not None
+                and sym_y1 < region.heading.y_pt <= sym_y1 + 250.0
+            ):
+                sym_y1 = region.heading.y_pt
+            unframed_symbol_columns_by_page.setdefault(region.page, []).append(
+                (sym_x0 - 8.0, sym_y0 - 12.0, sym_x1 + 8.0, sym_y1 + 12.0)
+            )
 
     def cluster_inside_legend_frame(
         cluster: _VectorCluster,
     ) -> bool:
-        box = legend_boxes.get(cluster.page)
-        if box is None:
-            return False
-        x0, y0, x1, y1 = box
         cx0, cy0, cx1, cy1 = cluster.bbox_pt
-        if not (cx0 <= x1 and cx1 >= x0 and cy0 <= y1 and cy1 >= y0):
+        cx, cy = cluster.center_pt
+        in_framed_box = any(
+            cx0 <= x1 and cx1 >= x0 and cy0 <= y1 and cy1 >= y0
+            for x0, y0, x1, y1 in legend_boxes_by_page.get(cluster.page, ())
+        )
+        in_unframed_col = any(
+            x0 <= cx <= x1 and y0 <= cy <= y1
+            for x0, y0, x1, y1 in unframed_symbol_columns_by_page.get(cluster.page, ())
+        )
+        if not in_framed_box and not in_unframed_col:
             return False
         if (cluster.page, cluster.geometry_key) in prototype_geometry_keys:
             return True
-        page_entries = legend_entries_by_page.get(cluster.page, ())
-        near_rows = [
-            entry
-            for entry in page_entries
-            if _distance_pt(
-                cluster.center_pt[0],
-                cluster.center_pt[1],
-                entry.prototype.center_pt[0],
-                entry.prototype.center_pt[1],
-            )
-            <= _LEGEND_FRAME_SAMPLE_RADIUS_PT
-        ]
-        if not near_rows:
-            return False
-        if any(
-            entry.prototype.shape_signature == cluster.shape_signature
-            for entry in near_rows
-        ):
-            return True
+        if in_framed_box:
+            page_entries = legend_entries_by_page.get(cluster.page, ())
+            near_rows = [
+                entry
+                for entry in page_entries
+                if _distance_pt(
+                    cx,
+                    cy,
+                    entry.prototype.center_pt[0],
+                    entry.prototype.center_pt[1],
+                )
+                <= _LEGEND_FRAME_SAMPLE_RADIUS_PT
+            ]
+            if not near_rows and not in_unframed_col:
+                return False
+            if any(
+                entry.prototype.shape_signature == cluster.shape_signature
+                for entry in near_rows
+            ):
+                return True
         if (cluster.page, cluster.geometry_key) not in inframe_unpaired_reported:
             inframe_unpaired_reported.add((cluster.page, cluster.geometry_key))
             unresolved.append(
@@ -10257,8 +10281,8 @@ def _recognize_legend_shapes(
                     "source_element_id": cluster.source_element_ids[0],
                     "source_element_ids": list(cluster.source_element_ids),
                     "position_pt": {
-                        "x": cluster.center_pt[0],
-                        "y": cluster.center_pt[1],
+                        "x": cx,
+                        "y": cy,
                     },
                     "bbox_pt": list(cluster.bbox_pt),
                     "shape_signature": cluster.shape_signature,
@@ -10283,11 +10307,11 @@ def _recognize_legend_shapes(
     # leftover annotation) must not claim a device identity through the text
     # rules either. Keep it as unresolved evidence instead.
     for text in texts:
-        if text.element_id in legend_text_ids or text.page not in legend_boxes:
+        if text.element_id in legend_text_ids or text.page not in legend_boxes_by_page:
             continue
-        box = legend_boxes[text.page]
-        if not (
+        if not any(
             box[0] <= text.x_pt <= box[2] and box[1] <= text.y_pt <= box[3]
+            for box in legend_boxes_by_page[text.page]
         ):
             continue
         if _field_modifier_text(" ".join(text.text.split())) is not None:

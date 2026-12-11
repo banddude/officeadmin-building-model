@@ -135,10 +135,8 @@ def bind_service_demand_inputs(model,profile,*,source_files):
 def validate_service_demand_report(model,payload,*,source_files):
     """Regenerate all retained values, not merely accept a source-hash shape."""
     def unique(pairs):
-        result={}
-        for key,value in pairs:
-            if key in result:raise ContractError('duplicate service demand JSON key')
-            result[key]=value
+        result=dict(pairs)
+        if len(result)!=len(pairs):raise ContractError('duplicate service demand JSON key')
         return result
     from oabm.routing.physical_verify_types import VerificationStop
     try:

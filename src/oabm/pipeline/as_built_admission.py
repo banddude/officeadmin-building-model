@@ -55,11 +55,9 @@ def json_text(raw, *, byte_limit):
 def decode(raw, *, byte_limit):
     text = json_text(raw, byte_limit=byte_limit)
     def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ContractError("as-built admission: duplicate JSON key")
-            result[key] = value
+        result = dict(items)
+        if len(result) != len(items):
+            raise ContractError("as-built admission: duplicate JSON key")
         return result
     def constant(value):
         raise ContractError("as-built admission: nonfinite JSON")

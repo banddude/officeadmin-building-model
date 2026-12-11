@@ -500,20 +500,19 @@ class AttemptJournal:
             lines=data.decode("utf-8").splitlines()
         except UnicodeError as exc:
             raise ContractError("invalid attempt journal UTF-8") from exc
+        def pairs(items):
+            value=dict(items)
+            if len(value)!=len(items): raise ContractError("duplicate journal JSON key")
+            return value
+        def constant(value): raise ContractError("nonfinite journal JSON")
+        expected_keys=frozenset(("run_id","sequence","previous_sha256","receipt","sha256"))
         receipts=[]; previous="0"*64; run_id=None
         for sequence,line in enumerate(lines):
-            def pairs(items):
-                value={}
-                for key,item in items:
-                    if key in value: raise ContractError("duplicate journal JSON key")
-                    value[key]=item
-                return value
-            def constant(value): raise ContractError("nonfinite journal JSON")
             try:
                 record=json.loads(line,object_pairs_hook=pairs,parse_constant=constant)
             except (ValueError,UnicodeError) as exc:
                 raise ContractError("invalid attempt journal JSON") from exc
-            if not isinstance(record,dict) or set(record) != {"run_id","sequence","previous_sha256","receipt","sha256"}:
+            if not isinstance(record,dict) or record.keys() != expected_keys:
                 raise ContractError("unknown attempt journal fields")
             integer(record["sequence"],"journal sequence",minimum=0,maximum=100000)
             text(record["run_id"],"journal run identity")

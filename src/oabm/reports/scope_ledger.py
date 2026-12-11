@@ -27,11 +27,9 @@ def _digest(data):
 
 def _read(cls, text):
     def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ContractError('duplicate scope ledger JSON key')
-            result[key] = value
+        result = dict(items)
+        if len(result) != len(items):
+            raise ContractError('duplicate scope ledger JSON key')
         return result
     def constant(value):
         raise ContractError('nonfinite scope ledger JSON number')

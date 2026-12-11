@@ -145,11 +145,13 @@ class RacewayPolicy:
     @classmethod
     def from_json(cls, text: str) -> RacewayPolicy:
         def pairs(items):
-            result = {}
-            for key, value in items:
-                if key in result:
-                    raise ContractError(f"duplicate JSON field {key!r}")
-                result[key] = value
+            result = dict(items)
+            if len(result) != len(items):
+                seen = set()
+                for key, _ in items:
+                    if key in seen:
+                        raise ContractError(f"duplicate JSON field {key!r}")
+                    seen.add(key)
             return result
         def invalid_constant(value):
             raise ContractError(f"nonfinite JSON constant {value}")

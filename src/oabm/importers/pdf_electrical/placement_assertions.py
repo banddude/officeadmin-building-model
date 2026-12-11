@@ -466,19 +466,22 @@ def _materialize_asserted_verified(model, verified, *, decisions, registrations,
                   "level_elevation":("level_id","pose.position.z"), "anchor":("pose.position.x","pose.position.y"),
                   "elevation":("pose.position.z",), "yaw":("pose.rotation",),
                   "entity_type":("device_type",) if hasattr(entity,"device_type") else ("equipment_type",)}
+        assertion_dicts = []
         for a in facts:
+            a_dict = a.to_dict()
+            assertion_dicts.append(a_dict)
             confidence = min(e.provenance.confidence for e in a.evidence)
             extra.append(Provenance(source_kind="placement-assertion-review",
                 source_id=assertion_review.reviewer_id, source_element_id=a.assertion_id,
                 derivation=assertion_review.reviewer_derivation, confidence=confidence,
                 scope_paths=scopes[a.field], attributes={"role":a.role,
-                    "assertion":a.to_dict(),"assertion_review_fingerprint":assertion_review.fingerprint}))
+                    "assertion":a_dict,"assertion_review_fingerprint":assertion_review.fingerprint}))
         return replace(entity, confidence=min(entity.confidence, *(p.confidence for p in extra)),
                        provenance=entity.provenance+tuple(extra),
                        attributes={**entity.attributes,"placement_assertion_review":{
                            "fingerprint":assertion_review.fingerprint,
                            "canonical_datum_id":assertion_review.canonical_datum_id,
-                           "assertions":[a.to_dict() for a in facts]}})
+                           "assertions":assertion_dicts}})
     result = replace(outcome.model, attributes=attrs,
         electrical_devices=tuple(enrich(e) for e in outcome.model.electrical_devices),
         electrical_equipment=tuple(enrich(e) for e in outcome.model.electrical_equipment))

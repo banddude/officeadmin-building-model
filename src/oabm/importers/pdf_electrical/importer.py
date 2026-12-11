@@ -7949,6 +7949,8 @@ def _lighting_heading_kind(
     if observation.text.strip().endswith("."):
         return None
     normalized = _normalize_legend_alias(observation.text)
+    if re.match(r"^(?:REFER\s+TO|SEE|PER)\b", normalized):
+        return None
     words = set(normalized.split())
     # A named room qualifies the location, not the drawing discipline. Keep
     # explicit trade headings excluded, including mixed/ambiguous headings.

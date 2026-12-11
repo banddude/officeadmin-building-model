@@ -39,19 +39,25 @@ def _clean(value: str) -> str:
     return " ".join(value.upper().split())
 
 
+_NAMED_FLOOR_RE = re.compile(
+    r"(?:GROUND|FIRST|SECOND|THIRD|FOURTH|FIFTH|LOWER|UPPER|MAIN|BASEMENT|\d{1,2}(?:ST|ND|RD|TH)) FLOOR"
+)
+_LEVEL_NAME_RE = re.compile(r"LEVEL\s*[:#-]?\s+([A-Z0-9][A-Z0-9 ._-]{0,30})")
+_NON_FLOOR_LEVEL_RE = re.compile(r"\b(?:CEILING|SOFFIT|PARAPET|ROOF|VOID|SEE|NOTE)\b")
+_VIF_SUFFIX_RE = re.compile(r"\s+(?:\(?VIF\)?|VERIFY IN FIELD)$")
+_METRIC_DATUM_RE = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(MM|M)")
+_BUILDING_SECTION_TITLE_RE = re.compile(r"BUILDING (?:SECTIONS?|ELEVATIONS?)")
+_FINISHED_FLOOR_LABEL_RE = re.compile(r"FINISHED FLOOR(?:\s*\([EN]\))?(?:\s*[-:]?\s+(.+))?")
+
+
 def _name(value: str) -> str | None:
     value = _clean(value)
     if value == "MEZZANINE":
         return "Mezzanine"
-    if re.fullmatch(
-        r"(?:GROUND|FIRST|SECOND|THIRD|FOURTH|FIFTH|LOWER|UPPER|MAIN|BASEMENT|\d{1,2}(?:ST|ND|RD|TH)) FLOOR",
-        value,
-    ):
+    if _NAMED_FLOOR_RE.fullmatch(value):
         return value.title()
-    match = re.fullmatch(r"LEVEL\s*[:#-]?\s+([A-Z0-9][A-Z0-9 ._-]{0,30})", value)
-    if match and not re.search(
-        r"\b(?:CEILING|SOFFIT|PARAPET|ROOF|VOID|SEE|NOTE)\b", match.group(1)
-    ):
+    match = _LEVEL_NAME_RE.fullmatch(value)
+    if match and not _NON_FLOOR_LEVEL_RE.search(match.group(1)):
         return match.group(1).title()
     return None
 
@@ -91,9 +97,10 @@ def _value(
     text: str, parse_dimension: Callable[[str], tuple[float, tuple[int, int]] | None]
 ) -> tuple[float, bool] | None:
     text = _clean(text)
-    vif = bool(re.search(r"\s+(?:\(?VIF\)?|VERIFY IN FIELD)$", text))
-    text = re.sub(r"\s+(?:\(?VIF\)?|VERIFY IN FIELD)$", "", text).strip()
-    metric = re.fullmatch(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(MM|M)", text)
+    text, vif_count = _VIF_SUFFIX_RE.subn("", text)
+    vif = bool(vif_count)
+    text = text.strip()
+    metric = _METRIC_DATUM_RE.fullmatch(text)
     if metric:
         value = float(metric.group(1)) * (0.001 if metric.group(2) == "MM" else 1.0)
     else:
@@ -121,7 +128,7 @@ def section_floor_datums(
                 t
                 for t in page.texts
                 if t.center_pt[1] <= 0.25 * page.height_pt
-                and re.fullmatch(r"BUILDING (?:SECTIONS?|ELEVATIONS?)", _clean(t.text))
+                and _BUILDING_SECTION_TITLE_RE.fullmatch(_clean(t.text))
             ),
             key=lambda t: t.element_id,
         )
@@ -143,9 +150,7 @@ def section_floor_datums(
             )
 
     for label in sorted(page.texts, key=lambda t: t.element_id):
-        match = re.fullmatch(
-            r"FINISHED FLOOR(?:\s*\([EN]\))?(?:\s*[-:]?\s+(.+))?", _clean(label.text)
-        )
+        match = _FINISHED_FLOOR_LABEL_RE.fullmatch(_clean(label.text))
         if not match:
             continue
         name = _name(match.group(1)) if match.group(1) else None

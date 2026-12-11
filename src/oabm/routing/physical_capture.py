@@ -15,6 +15,13 @@ MAX_NODES = 250_000
 MAX_DEPTH = 64
 _CANONICAL_TYPES = frozenset(value for value in vars(canonical).values()
                              if isinstance(value, type) and is_dataclass(value))
+_CANONICAL_FIELD_SPECS = {
+    cls: (
+        tuple((f.name, 12 * len(f.name) + 4, f.init) for f in fields(cls)),
+        tuple(f.name for f in fields(cls) if not f.init),
+    )
+    for cls in _CANONICAL_TYPES
+}
 
 
 def _invalid(reason):
@@ -81,13 +88,19 @@ class Capture:
                     self._charge(2, node=False)
                     copied.append(self.copy(child, depth+1))
                 return tuple(copied) if cls is tuple else copied
-            copied = {}
-            for descriptor in fields(cls):
-                self._charge(12*len(descriptor.name)+4, node=False)
-                copied[descriptor.name] = self.copy(getattr(value, descriptor.name), depth+1)
-            result = cls(**{f.name: copied[f.name] for f in fields(cls) if f.init})
-            for descriptor in fields(cls):
-                if not descriptor.init and getattr(result, descriptor.name) != copied[descriptor.name]:
+            init_kwargs = {}
+            non_init_copied = {}
+            all_fields, non_init_names = _CANONICAL_FIELD_SPECS[cls]
+            for name, charge, is_init in all_fields:
+                self._charge(charge, node=False)
+                copied_val = self.copy(getattr(value, name), depth+1)
+                if is_init:
+                    init_kwargs[name] = copied_val
+                else:
+                    non_init_copied[name] = copied_val
+            result = cls(**init_kwargs)
+            for name in non_init_names:
+                if getattr(result, name) != non_init_copied[name]:
                     _invalid("fixed_canonical_field_mutated")
             return result
         except RuntimeError as exc:

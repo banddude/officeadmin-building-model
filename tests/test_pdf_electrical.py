@@ -8552,3 +8552,23 @@ def test_default_symbol_rules_classify_breaker_fuse_and_ground_electrode() -> No
     assert _classify_semantic_text(
         "FUSED DISCONNECT SWITCH", DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
     )[0][:2] == ("device", "disconnect")
+
+
+def test_default_symbol_rules_classify_meter_and_bus_equipment() -> None:
+    from oabm.importers.pdf_electrical.importer import DEFAULT_SYMBOL_RULES, _classify_semantic_text
+
+    cases = (
+        ("UTILITY METER", "meter"),
+        ("KWH METER", "meter"),
+        ("METER MAIN", "meter_main"),
+        ("COMBINATION METER", "meter_main"),
+        ("NEUTRAL BUS", "neutral_bus"),
+        ("GROUND BUS", "ground_bus"),
+        ("GROUNDING BAR", "ground_bus"),
+    )
+    for phrase, expected_type in cases:
+        classification, _ = _classify_semantic_text(phrase, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)
+        assert classification is not None, phrase
+        kind, canonical_type, _ = classification
+        assert kind == "equipment", phrase
+        assert canonical_type == expected_type, phrase

@@ -447,6 +447,31 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "ground_electrode",
         0.94,
     ),
+    SymbolRule(
+        r"\b(?:METER[\s/-]+MAIN|MAIN[\s/-]+METER|COMBINATION\s+METER)\b",
+        "equipment",
+        "meter_main",
+        0.96,
+    ),
+    SymbolRule(
+        r"^(?!.*\b(?:METER[\s/-]+MAIN|MAIN[\s/-]+METER|COMBINATION\s+METER|PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD)\b)"
+        r".*\b(?:UTILITY\s+|ELECTRIC(?:AL)?\s+|POWER\s+|KWH\s+|SUB)?METERS?\b",
+        "equipment",
+        "meter",
+        0.94,
+    ),
+    SymbolRule(
+        r"\bNEUTRAL\s+(?:BUS|BAR)S?\b",
+        "equipment",
+        "neutral_bus",
+        0.94,
+    ),
+    SymbolRule(
+        r"\bGROUND(?:ING)?\s+(?:BUS|BAR)S?\b",
+        "equipment",
+        "ground_bus",
+        0.94,
+    ),
     SymbolRule(r"\b(?:EVSE|CHARGER)[A-Z0-9]*\b", "device", "evse", 0.98),
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b).*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",

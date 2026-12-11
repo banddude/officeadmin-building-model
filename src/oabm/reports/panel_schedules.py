@@ -92,12 +92,29 @@ def _scope_exists(owner, path):
 
 def _faithful_fields(original, encoded):
     """Typed defaults/legacy null omissions may normalize; supplied facts may not."""
-    if isinstance(original,dict) and isinstance(encoded,dict):
-        return all((value is None if key not in encoded else _faithful_fields(value,encoded[key]))
-                   for key,value in original.items())
-    if isinstance(original,list) and isinstance(encoded,list):
-        return len(original)==len(encoded) and all(_faithful_fields(a,b) for a,b in zip(original,encoded))
-    return original == encoded
+    if original == encoded:
+        return True
+    if type(original) is dict and type(encoded) is dict:
+        for key, value in original.items():
+            if key not in encoded:
+                if value is not None:
+                    return False
+            elif not _faithful_fields(value, encoded[key]):
+                return False
+        return True
+    if type(original) is list and type(encoded) is list:
+        if len(original) != len(encoded):
+            return False
+        for a, b in zip(original, encoded):
+            if not _faithful_fields(a, b):
+                return False
+        return True
+    if isinstance(original, dict) and isinstance(encoded, dict):
+        return all((value is None if key not in encoded else _faithful_fields(value, encoded[key]))
+                   for key, value in original.items())
+    if isinstance(original, list) and isinstance(encoded, list):
+        return len(original) == len(encoded) and all(_faithful_fields(a, b) for a, b in zip(original, encoded))
+    return False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

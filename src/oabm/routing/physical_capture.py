@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import fields, is_dataclass
 import math
+import re
 
 from oabm import model as canonical
 from .physical_verify_types import VerificationStop
@@ -181,6 +182,20 @@ def capture(value, *, byte_limit, node_limit=MAX_NODES, depth_limit=MAX_DEPTH):
     return Capture(byte_limit, node_limit=node_limit, depth_limit=depth_limit).copy(value)
 
 
+# Zero-backtracking token scanner matching the exact semantics of the character loop:
+# 1. complete double-quoted string (with \. matching any char including newline)
+# 2. opening/closing bracket or brace
+# 3. scalar token run (non-delimiter, non-quote, non-bracket)
+# 4. unclosed opening quote
+_SOURCE_JSON_TOKEN_RE = re.compile(
+    r'"[^"\\]*(?:\\.[^"\\]*)*"'
+    r'|[\[\]{}]'
+    r'|[^"\[\]{},: \t\r\n]+'
+    r'|"',
+    re.DOTALL,
+)
+
+
 def bounded_source_json(value):
     """Immutable text admission before normal JSON parsing, no whole UTF8 copy."""
     if value is None:
@@ -195,57 +210,49 @@ def bounded_source_json(value):
     elif type(value) is str:
         if len(value) > SOURCE_BYTES:
             raise VerificationStop("resource_limit", "source_json_byte_limit")
-        size = 0
-        for offset in range(0, len(value), 4096):
-            try:
-                size += len(value[offset:offset+4096].encode("utf-8"))
-            except UnicodeError as exc:
-                raise VerificationStop("invalid_input", "source_json_encoding") from exc
-            if size > SOURCE_BYTES:
-                raise VerificationStop("resource_limit", "source_json_byte_limit")
+        if not value.isascii():
+            size = 0
+            for offset in range(0, len(value), 4096):
+                try:
+                    size += len(value[offset:offset+4096].encode("utf-8"))
+                except UnicodeError as exc:
+                    raise VerificationStop("invalid_input", "source_json_encoding") from exc
+                if size > SOURCE_BYTES:
+                    raise VerificationStop("resource_limit", "source_json_byte_limit")
         text = value
     else:
         _invalid("source_json_type")
     # Conservative token/node counter. Syntax is still checked by canonical JSON
     # admission; this scan bounds its allocations/depth before that parser runs.
-    depth = nodes = token_length = 0
-    quoted = escaped = scalar = False
-    for char in text:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-            continue
-        if char == '"':
+    depth = 0
+    nodes = 0
+    max_depth = MAX_DEPTH
+    max_nodes = MAX_NODES
+    for tok in _SOURCE_JSON_TOKEN_RE.findall(text):
+        first = tok[0]
+        if first == '"':
             nodes += 1
-            quoted = True
-            scalar = False
-        elif char in "[{":
+            if nodes > max_nodes:
+                raise VerificationStop("resource_limit", "source_json_node_limit")
+            if len(tok) == 1:
+                _invalid("source_json_syntax")
+        elif first == "[" or first == "{":
             depth += 1
-            nodes += 1
-            scalar = False
-            if depth > MAX_DEPTH:
+            if depth > max_depth:
                 raise VerificationStop("resource_limit", "source_json_depth_limit")
-        elif char in "]}":
+            nodes += 1
+            if nodes > max_nodes:
+                raise VerificationStop("resource_limit", "source_json_node_limit")
+        elif first == "]" or first == "}":
             depth -= 1
-            scalar = False
             if depth < 0:
                 _invalid("source_json_syntax")
-        elif char in ",: \t\r\n":
-            scalar = False
         else:
-            if not scalar:
-                nodes += 1
-                token_length = 0
-                scalar = True
-            token_length += 1
-            if token_length > 128:
+            nodes += 1
+            if nodes > max_nodes:
+                raise VerificationStop("resource_limit", "source_json_node_limit")
+            if len(tok) > 128:
                 raise VerificationStop("resource_limit", "source_json_token_limit")
-        if nodes > MAX_NODES:
-            raise VerificationStop("resource_limit", "source_json_node_limit")
-    if depth or quoted:
+    if depth:
         _invalid("source_json_syntax")
     return text

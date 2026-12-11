@@ -1228,42 +1228,35 @@ def _encode(value: Any) -> Any:
         return value
     if is_dataclass(value) and not isinstance(value, type):
         encoded = {name: _encode(getattr(value, name)) for name in _dataclass_field_names(value_type)}
-        if isinstance(value, BuildingModel) and value.schema_version != SITE_SCHEMA_VERSION:
-            for name in SITE_FIELDS:encoded.pop(name)
-        if isinstance(value, BuildingModel) and value.schema_version == SCHEMA_VERSION:
-            for name in _PHYSICAL_FIELDS:
-                encoded.pop(name)
-        if isinstance(value, BuildingModel) and value.schema_version not in RACEWAY_SCHEMA_VERSIONS:
-            for name in _RACEWAY_FIELDS:
-                encoded.pop(name)
-        if isinstance(value, BuildingModel) and value.schema_version not in SUPPORT_SCHEMA_VERSIONS:
-            for name in _SUPPORT_FIELDS:
-                encoded.pop(name)
-        if isinstance(value, BuildingModel) and value.schema_version != STRUCTURAL_SCHEMA_VERSION:
-            if value.schema_version not in STRUCTURAL_SCHEMA_VERSIONS:
+        if value_type is BuildingModel:
+            sv = value.schema_version
+            if sv != SITE_SCHEMA_VERSION:
+                for name in SITE_FIELDS:
+                    encoded.pop(name)
+            if sv == SCHEMA_VERSION:
+                for name in _PHYSICAL_FIELDS:
+                    encoded.pop(name)
+            if sv not in RACEWAY_SCHEMA_VERSIONS:
+                for name in _RACEWAY_FIELDS:
+                    encoded.pop(name)
+            if sv not in SUPPORT_SCHEMA_VERSIONS:
+                for name in _SUPPORT_FIELDS:
+                    encoded.pop(name)
+            if sv != STRUCTURAL_SCHEMA_VERSION and sv not in STRUCTURAL_SCHEMA_VERSIONS:
                 for name in _STRUCTURAL_FIELDS:
                     encoded.pop(name)
-        if isinstance(value, BuildingModel) and value.schema_version not in FITTING_SCHEMA_VERSIONS:
-            for name in _FITTING_FIELDS:
-                encoded.pop(name)
-        if isinstance(value, BuildingModel) and value.schema_version not in ASSEMBLY_SCHEMA_VERSIONS:
-            for name in _ASSEMBLY_FIELDS:
-                encoded.pop(name)
-        if isinstance(value, Provenance) and value.derivation is None:
-            # An unset derivation states nothing, so omit it rather than
-            # writing an explicit null. Adding the field then leaves the
-            # serialization of every record that predates it byte-identical,
-            # which keeps the golden known-answer hashes meaningful instead of
-            # forcing a wholesale regeneration that would hide real drift.
-            encoded.pop("derivation", None)
-        if isinstance(value, Provenance) and value.scope_paths is None:
-            # Legacy records remain byte-identical; absence means entity-wide.
-            encoded.pop("scope_paths", None)
-        if isinstance(value, Wall) and value.construction is None:
-            # An unknown construction states nothing, so omit it rather than
-            # writing an explicit null. Every wall recorded before the field
-            # existed serializes byte-identically, keeping the golden
-            # known-answer digests meaningful.
+            if sv not in FITTING_SCHEMA_VERSIONS:
+                for name in _FITTING_FIELDS:
+                    encoded.pop(name)
+            if sv not in ASSEMBLY_SCHEMA_VERSIONS:
+                for name in _ASSEMBLY_FIELDS:
+                    encoded.pop(name)
+        elif value_type is Provenance:
+            if value.derivation is None:
+                encoded.pop("derivation", None)
+            if value.scope_paths is None:
+                encoded.pop("scope_paths", None)
+        elif value_type is Wall and value.construction is None:
             encoded.pop("construction", None)
         return encoded
     if isinstance(value, tuple):
@@ -1373,12 +1366,163 @@ def upgrade_to_v1_8(model: BuildingModel) -> BuildingModel:
 T = TypeVar("T")
 
 
+def _decode_any(value: Any) -> Any:
+    _validate_json_value(value)
+    return value
+
+
+def _decode_str(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ContractError("expected string")
+    return value
+
+
+def _decode_bool(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ContractError("expected boolean")
+    return value
+
+
+def _decode_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ContractError("expected integer")
+    return value
+
+
+def _decode_float(value: Any) -> float:
+    return _finite(value, "number")
+
+
+def _decode_none(value: Any) -> None:
+    if value is not None:
+        raise ContractError("expected null")
+    return None
+
+
+def _decode_passthrough(value: Any) -> Any:
+    return value
+
+
+@lru_cache(maxsize=512)
+def _value_decoder(tp: Any):
+    if tp is Any:
+        return _decode_any
+    if tp is str:
+        return _decode_str
+    if tp is float:
+        return _decode_float
+    if tp is int:
+        return _decode_int
+    if tp is bool:
+        return _decode_bool
+    if tp is type(None):
+        return _decode_none
+    if isinstance(tp, type) and is_dataclass(tp):
+        return lambda value, _cls=tp: _decode_dataclass(_cls, value)
+
+    origin = get_origin(tp)
+    args = get_args(tp)
+
+    if origin in (Union, types.UnionType):
+        allows_none = type(None) in args
+        candidate_decoders = tuple(_value_decoder(c) for c in args if c is not type(None))
+        if allows_none and len(candidate_decoders) == 1:
+            inner = candidate_decoders[0]
+
+            def _decode_optional(value: Any, _inner=inner) -> Any:
+                if value is None:
+                    return None
+                try:
+                    return _inner(value)
+                except (ContractError, TypeError, ValueError) as exc:
+                    raise ContractError("value does not match any allowed type: " + str(exc)) from exc
+
+            return _decode_optional
+
+        def _decode_union(value: Any, _allows_none=allows_none, _decoders=candidate_decoders) -> Any:
+            if value is None and _allows_none:
+                return None
+            errors: list[str] = []
+            for decoder in _decoders:
+                try:
+                    return decoder(value)
+                except (ContractError, TypeError, ValueError) as exc:
+                    errors.append(str(exc))
+            raise ContractError("value does not match any allowed type: " + " | ".join(errors))
+
+        return _decode_union
+
+    if origin is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            item_decoder = _value_decoder(args[0])
+
+            def _decode_var_tuple(value: Any, _item_decoder=item_decoder) -> tuple[Any, ...]:
+                if not isinstance(value, list):
+                    raise ContractError("tuple fields serialize as JSON arrays")
+                return tuple(_item_decoder(item) for item in value)
+
+            return _decode_var_tuple
+        if not args:
+            def _decode_empty_tuple(value: Any) -> tuple[Any, ...]:
+                if not isinstance(value, list):
+                    raise ContractError("tuple fields serialize as JSON arrays")
+                if len(value) != 0:
+                    raise ContractError("tuple length does not match contract")
+                return ()
+
+            return _decode_empty_tuple
+        item_decoders = tuple(_value_decoder(a) for a in args)
+        expected_len = len(item_decoders)
+
+        def _decode_fixed_tuple(value: Any, _decoders=item_decoders, _n=expected_len) -> tuple[Any, ...]:
+            if not isinstance(value, list):
+                raise ContractError("tuple fields serialize as JSON arrays")
+            if len(value) != _n:
+                raise ContractError("tuple length does not match contract")
+            return tuple(dec(item) for dec, item in zip(_decoders, value))
+
+        return _decode_fixed_tuple
+
+    if origin is dict:
+        key_type, value_type = args if args else (str, Any)
+        key_decoder = _value_decoder(key_type)
+        val_decoder = _value_decoder(value_type)
+
+        def _decode_dict(value: Any, _kdec=key_decoder, _vdec=val_decoder) -> dict[Any, Any]:
+            if not isinstance(value, dict):
+                raise ContractError("mapping field must be a JSON object")
+            return {_kdec(key): _vdec(item) for key, item in value.items()}
+
+        return _decode_dict
+
+    return _decode_passthrough
+
+
 @lru_cache(maxsize=256)
-def _dataclass_decode_spec(cls: type) -> tuple[frozenset[str], tuple[tuple[Any, Any], ...]]:
+def _dataclass_decode_spec(cls: type) -> tuple[frozenset[str], tuple[tuple[str, bool, bool, bool, Any, Any], ...]]:
     cls_fields = fields(cls)
     hints = get_type_hints(cls)
     field_names = frozenset(item.name for item in cls_fields)
-    field_specs = tuple((item, hints.get(item.name, item.type)) for item in cls_fields)
+    strict_tags = (
+        PhysicalRoute,
+        LineSegment3D,
+        QuarterArc3D,
+        PhysicalRouteRequirements,
+        PhysicalRoutingContext,
+        PhysicalRoutingObjective,
+    )
+    in_strict_tags = cls in strict_tags
+    field_specs = tuple(
+        (
+            item.name,
+            item.init,
+            item.default is MISSING and item.default_factory is MISSING,
+            item.name == "kind" or in_strict_tags,
+            item.default,
+            _value_decoder(hints.get(item.name, item.type)),
+        )
+        for item in cls_fields
+    )
     return field_names, field_specs
 
 
@@ -1386,24 +1530,23 @@ def _decode_dataclass(cls: type[T], data: Mapping[str, Any]) -> T:
     if not isinstance(data, Mapping):
         raise ContractError(f"{cls.__name__} must be an object")
     field_names, field_specs = _dataclass_decode_spec(cls)
-    unknown = set(data) - field_names
-    if unknown:
+    if not field_names.issuperset(data):
+        unknown = set(data) - field_names
         raise ContractError(f"{cls.__name__} has unknown field(s): {', '.join(sorted(unknown))}")
     kwargs: dict[str, Any] = {}
-    for item, field_type in field_specs:
-        if not item.init:
-            strict_tags = (PhysicalRoute, LineSegment3D, QuarterArc3D, PhysicalRouteRequirements, PhysicalRoutingContext, PhysicalRoutingObjective)
-            if (item.name == "kind" or cls in strict_tags) and item.name not in data:
-                raise ContractError(f"{cls.__name__} is missing required discriminator {item.name!r}")
-            if item.name in data and data[item.name] != item.default:
+    for name, is_init, is_required, is_strict_tag, default_val, decoder in field_specs:
+        if not is_init:
+            if is_strict_tag and name not in data:
+                raise ContractError(f"{cls.__name__} is missing required discriminator {name!r}")
+            if name in data and data[name] != default_val:
                 raise ContractError(
-                    f"{cls.__name__}.{item.name} must equal {item.default!r}"
+                    f"{cls.__name__}.{name} must equal {default_val!r}"
                 )
             continue
-        if item.name in data:
-            kwargs[item.name] = _decode_value(field_type, data[item.name])
-        elif item.default is MISSING and item.default_factory is MISSING:
-            raise ContractError(f"{cls.__name__} is missing required field {item.name!r}")
+        if name in data:
+            kwargs[name] = decoder(data[name])
+        elif is_required:
+            raise ContractError(f"{cls.__name__} is missing required field {name!r}")
     try:
         return cls(**kwargs)
     except ContractError:
@@ -1413,65 +1556,4 @@ def _decode_dataclass(cls: type[T], data: Mapping[str, Any]) -> T:
 
 
 def _decode_value(tp: Any, value: Any) -> Any:
-    if tp is Any:
-        _validate_json_value(value)
-        return value
-
-    origin = get_origin(tp)
-    args = get_args(tp)
-
-    if origin in (Union, types.UnionType):
-        if value is None and type(None) in args:
-            return None
-        errors: list[str] = []
-        for candidate in args:
-            if candidate is type(None):
-                continue
-            try:
-                return _decode_value(candidate, value)
-            except (ContractError, TypeError, ValueError) as exc:
-                errors.append(str(exc))
-        raise ContractError("value does not match any allowed type: " + " | ".join(errors))
-
-    if origin is tuple:
-        if not isinstance(value, list):
-            raise ContractError("tuple fields serialize as JSON arrays")
-        item_type = args[0] if args else Any
-        if len(args) == 2 and args[1] is Ellipsis:
-            return tuple(_decode_value(item_type, item) for item in value)
-        if len(value) != len(args):
-            raise ContractError("tuple length does not match contract")
-        return tuple(_decode_value(item_type, item) for item_type, item in zip(args, value))
-
-    if origin is dict:
-        if not isinstance(value, dict):
-            raise ContractError("mapping field must be a JSON object")
-        key_type, value_type = args if args else (str, Any)
-        return {
-            _decode_value(key_type, key): _decode_value(value_type, item)
-            for key, item in value.items()
-        }
-
-    if isinstance(tp, type) and is_dataclass(tp):
-        return _decode_dataclass(tp, value)
-
-    if tp is str:
-        if not isinstance(value, str):
-            raise ContractError("expected string")
-        return value
-    if tp is bool:
-        if not isinstance(value, bool):
-            raise ContractError("expected boolean")
-        return value
-    if tp is int:
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ContractError("expected integer")
-        return value
-    if tp is float:
-        return _finite(value, "number")
-    if tp is type(None):
-        if value is not None:
-            raise ContractError("expected null")
-        return None
-
-    return value
+    return _value_decoder(tp)(value)

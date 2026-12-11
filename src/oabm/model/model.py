@@ -644,6 +644,10 @@ def validate_model(model: BuildingModel) -> None:
         used_fitting_ports: set[str] = set()
         used_mating_ports: set[str] = set()
         used_pair_ids: set[tuple[str, str]] = set()
+        route_outcome_by_route = {}
+        for item in model.raceway_selection_outcomes:
+            route_outcome_by_route.setdefault(item.route_id, item)
+        route_selections_by_id = {item.id: item for item in model.raceway_selections}
         for interface in model.fitting_interfaces:
             require(interface.selection_id, selections, f"{interface.id}.selection_id")
             selection = selections[interface.selection_id]
@@ -684,12 +688,10 @@ def validate_model(model: BuildingModel) -> None:
                                                    _FITTING_PORT_POSITION_TOLERANCE_M,
                                                    _FITTING_PORT_DIRECTION_DOT_TOLERANCE):
                     raise ContractError("route-owned counterpart direction must follow the local centerline")
-                route_outcome = next((item for item in model.raceway_selection_outcomes
-                                      if item.route_id == selection.route_id), None)
-                route_selections = {item.id: item for item in model.raceway_selections}
+                route_outcome = route_outcome_by_route.get(selection.route_id)
                 if route_outcome is None or route_outcome.status != "selected" or route_outcome.selected_selection_id is None:
                     raise ContractError("fitting raceway interface requires a selected whole-route product")
-                raceway_selection = route_selections[route_outcome.selected_selection_id]
+                raceway_selection = route_selections_by_id[route_outcome.selected_selection_id]
                 if raceway_selection.product != interface.mating_product:
                     raise ContractError("fitting raceway interface product does not match exact route product")
             elif interface.role == "enclosure":

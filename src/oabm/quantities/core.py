@@ -270,6 +270,9 @@ def extract_quantities(
             "alternate and unresolved groups are not base purchases; no alternate is selected automatically.",
             tuple(sorted(ai_scopes))))
 
+    raceway_selection_by_route = {}
+    for s in model.raceway_selections:
+        raceway_selection_by_route.setdefault(s.route_id, s)
     for route in sorted(model.routes, key=lambda item: item.id):
         if isinstance(route, PhysicalRoute):
             contribution = _contribution(
@@ -293,7 +296,7 @@ def extract_quantities(
                 "slack, stock lengths, waste or live clearance approval is inferred from supplied OD/radius.",
                 (route.id,)))
             continue
-        selection = next((s for s in model.raceway_selections if s.route_id == route.id), None)
+        selection = raceway_selection_by_route.get(route.id)
         variant = (("nominal_diameter_m", route.nominal_diameter_m),)
         evidence_entities = (route,)
         if selection is not None:
@@ -331,6 +334,15 @@ def extract_quantities(
                 f"{outcome.route_id}: {', '.join(outcome.reason_codes)}; route length is not a complete selected-product takeoff.",
                 (outcome.id, outcome.route_id)))
 
+    fitting_selection_by_fitting = {}
+    for row in model.fitting_selections:
+        fitting_selection_by_fitting.setdefault(row.fitting_id, row)
+    fitting_outcome_by_fitting = {}
+    for row in model.fitting_selection_outcomes:
+        fitting_outcome_by_fitting.setdefault(row.fitting_id, row)
+    fitting_interfaces_by_selection: dict[str, list[Any]] = {}
+    for row in model.fitting_interfaces:
+        fitting_interfaces_by_selection.setdefault(row.selection_id, []).append(row)
     for fitting in sorted(model.route_fittings, key=lambda item: item.id):
         consolidation = fitting.attributes.get("consolidation")
         if isinstance(consolidation, dict) and consolidation.get("nonmaterial") is True:
@@ -353,11 +365,11 @@ def extract_quantities(
                 assembly_resolver=assembly_resolver,
                 group=fitting_group,
             )
-        selection = next((row for row in model.fitting_selections if row.fitting_id == fitting.id), None)
-        outcome = next((row for row in model.fitting_selection_outcomes if row.fitting_id == fitting.id), None)
+        selection = fitting_selection_by_fitting.get(fitting.id)
+        outcome = fitting_outcome_by_fitting.get(fitting.id)
         if selection is not None:
             interfaces = tuple(sorted(
-                (row for row in model.fitting_interfaces if row.selection_id == selection.id),
+                fitting_interfaces_by_selection.get(selection.id, ()),
                 key=lambda row: (row.interface_key, row.id),
             ))
             pair_facts = tuple(

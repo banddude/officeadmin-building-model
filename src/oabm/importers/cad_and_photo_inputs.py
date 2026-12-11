@@ -29,7 +29,7 @@ def import_dxf_ascii(
     lines = [ln.strip() for ln in dxf_text.splitlines()]
     devices: list[ElectricalDevice] = []
     equipment: list[ElectricalEquipment] = []
-    prov = (Provenance(source_id=source_id, source_kind="dxf"),)
+    prov = (Provenance(source_id=source_id, source_kind="dxf", derivation="observed"),)
 
     idx = 0
     seq = 0
@@ -107,7 +107,7 @@ def import_site_photo_observations(
     devices: list[ElectricalDevice] = []
     equipment: list[ElectricalEquipment] = []
     for obs in observations:
-        prov = (Provenance(source_id=source_id, source_kind="photo"),)
+        prov = (Provenance(source_id=source_id, source_kind="photo", derivation="observed"),)
         attrs = dict(obs.attributes) if isinstance(obs.attributes, Mapping) else {}
         attrs.update({
             "photo_uri": obs.photo_uri, "captured_at": obs.captured_at,

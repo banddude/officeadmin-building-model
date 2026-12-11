@@ -12528,10 +12528,15 @@ class ElectricalPdfImporter:
                             contacts[index].append(point)
                             contacts[other_index].append(point)
 
-            # Cluster points by proximity, again only against local candidates.
-            points: list[tuple[float, float]] = [
-                point for values in contacts.values() for point in values
-            ]
+            # Cluster unique contact points by proximity against local candidates.
+            # Identical coordinates have distance 0 and always share one cluster,
+            # so deduplicating in first-appearance order preserves exact equivalence
+            # classes while avoiding quadratic work on shared vertices.
+            points: list[tuple[float, float]] = list(
+                dict.fromkeys(
+                    point for values in contacts.values() for point in values
+                )
+            )
             point_grid: dict[tuple[int, int], list[int]] = {}
             for index, point in enumerate(points):
                 point_grid.setdefault(
@@ -12546,23 +12551,38 @@ class ElectricalPdfImporter:
                     index = point_parent[index]
                 return index
 
-            for index, point in enumerate(points):
-                for key in cells_around(point):
-                    for other_index in point_grid.get(key, ()):
-                        if other_index <= index:
+            hypot = math.hypot
+            grid_get = point_grid.get
+            for index, (px, py) in enumerate(points):
+                bx, by = int(px // cell), int(py // cell)
+                for ox_off in (-1, 0, 1):
+                    gx = bx + ox_off
+                    for oy_off in (-1, 0, 1):
+                        bucket = grid_get((gx, by + oy_off))
+                        if not bucket:
                             continue
-                        other = points[other_index]
-                        if (
-                            _distance_pt(point[0], point[1], other[0], other[1])
-                            <= tolerance
-                        ):
-                            left, right = point_find(index), point_find(other_index)
-                            if left != right:
-                                point_parent[max(left, right)] = min(left, right)
+                        for other_index in bucket:
+                            if other_index <= index:
+                                continue
+                            ox, oy = points[other_index]
+                            dx = px - ox
+                            if dx > tolerance or dx < -tolerance:
+                                continue
+                            dy = py - oy
+                            if dy > tolerance or dy < -tolerance:
+                                continue
+                            if hypot(dx, dy) <= tolerance:
+                                left = point_find(index)
+                                right = point_find(other_index)
+                                if left != right:
+                                    if left < right:
+                                        point_parent[right] = left
+                                    else:
+                                        point_parent[left] = right
 
-            node_of: dict[tuple[float, float], int] = {}
-            for index, point in enumerate(points):
-                node_of.setdefault(point, point_find(index))
+            node_of: dict[tuple[float, float], int] = {
+                point: point_find(index) for index, point in enumerate(points)
+            }
 
             parent: dict[int, int] = {}
 

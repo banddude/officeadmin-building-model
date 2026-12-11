@@ -440,7 +440,7 @@ def export_native(model_path: Path, request_path: Path, output_directory: Path,
 
 def validate_ifc_request(request: dict, model: BuildingModel, native) -> dict:
     """Bounded native additions remain IFC, never repurposed electrical entities."""
-    import copy
+    from oabm._fast_asdict import fast_json_copy
     import ifcopenshell.util.placement
     from .extensions import prepare_render_source
     from .source_bindings import VERSION as BOUND_VERSION
@@ -448,7 +448,7 @@ def validate_ifc_request(request: dict, model: BuildingModel, native) -> dict:
     prepare_render_source(native, model, request if bound else None)
     if not isinstance(request, dict) or request.get('version') not in ('native-bonsai-ifc-v1', BOUND_VERSION):
         raise ValueError('unsupported extension-preserving request version')
-    base = copy.deepcopy(request)
+    base = fast_json_copy(request)
     base['version'] = 'native-bonsai-v1'
     if bound: base.pop('source_contract', None)
     acknowledged = base.pop('acknowledged_native_body_omissions', [])

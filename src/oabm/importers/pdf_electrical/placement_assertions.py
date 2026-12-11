@@ -1,7 +1,7 @@
 """Explicit per-field evidence gate over the existing symbol intake API."""
 from __future__ import annotations
 
-import copy
+from oabm._fast_asdict import fast_json_copy
 import hashlib
 import math
 from dataclasses import dataclass, replace
@@ -446,7 +446,7 @@ def _materialize_asserted_verified(model, verified, *, decisions, registrations,
     envelope = assertion_review.to_dict()
     entry = {"review":envelope, "fingerprint":assertion_review.fingerprint, "results":report,
              "requested_decisions":[d.to_dict() for d in sorted(decisions,key=lambda d:d.proposal_id)]}
-    attrs = copy.deepcopy(outcome.model.attributes)
+    attrs = fast_json_copy(outcome.model.attributes)
     history = attrs.setdefault("placement_assertion_reviews", [])
     if not isinstance(history, list):
         raise ContractError("incompatible placement assertion history")

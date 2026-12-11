@@ -51,6 +51,14 @@ from .catalog import (
 _TOLERANCE_M = 1e-9
 _MAX_OPENINGS = 256
 _CANONICAL_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,127}$")
+_METAL_TERMS_RE = re.compile(r"\b(?:metal|steel|cold[\s_-]*formed)\b", re.IGNORECASE)
+_WOOD_TERMS_RE = re.compile(r"\b(?:wood|timber|lumber)\b", re.IGNORECASE)
+_STEEL_ACCESSORY_PHRASE_RE = re.compile(
+    r"\bwith\s+(?:steel|metal)\s+"
+    r"(?:tie\s+connectors?|ties?|nail\s+plates?|nails?|fasteners?)\b",
+    re.IGNORECASE,
+)
+_KEY_NORM_RE = re.compile(r"[^a-z0-9]+")
 _MAX_PART_KEY_LENGTH = 2048
 _MAX_PARAMETER_OVERRIDES = len(LEGACY_WALL_PARAMETER_IDS)
 _OPENING_SPEC_FIELDS = (
@@ -971,13 +979,9 @@ def _host_framing_basis(wall: Wall) -> str:
             "the wood-stud preset cannot be applied"
         )
 
-    metal_terms = re.compile(r"\b(?:metal|steel|cold[\s_-]*formed)\b", re.IGNORECASE)
-    wood_terms = re.compile(r"\b(?:wood|timber|lumber)\b", re.IGNORECASE)
-    steel_accessory_phrase = re.compile(
-        r"\bwith\s+(?:steel|metal)\s+"
-        r"(?:tie\s+connectors?|ties?|nail\s+plates?|nails?|fasteners?)\b",
-        re.IGNORECASE,
-    )
+    metal_terms = _METAL_TERMS_RE
+    wood_terms = _WOOD_TERMS_RE
+    steel_accessory_phrase = _STEEL_ACCESSORY_PHRASE_RE
     field_names = {"stud_material", "stud_system", "framing_system"}
     wood_framing_evidence: str | None = None
     metal_stud_framing = False
@@ -986,7 +990,7 @@ def _host_framing_basis(wall: Wall) -> str:
         nonlocal wood_framing_evidence, metal_stud_framing
         if isinstance(value, dict):
             for key, child in value.items():
-                normalized = re.sub(r"[^a-z0-9]+", "_", str(key).casefold()).strip("_")
+                normalized = _KEY_NORM_RE.sub("_", str(key).casefold()).strip("_")
                 next_field = normalized if normalized in field_names else field_name
                 visit(child, next_field)
         elif isinstance(value, (tuple, list)):

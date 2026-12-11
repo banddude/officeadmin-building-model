@@ -35,3 +35,17 @@ def fast_asdict(value: Any) -> Any:
     if isinstance(value, dict):
         return value_type((fast_asdict(k), fast_asdict(v)) for k, v in value.items())
     return copy.deepcopy(value)
+
+
+def fast_json_copy(value: Any) -> Any:
+    """Fast recursive copy for JSON-like dicts/lists/tuples, falling back to ``copy.deepcopy``."""
+    value_type = type(value)
+    if value_type in _IMMUTABLE_SCALAR_TYPES:
+        return value
+    if value_type is dict:
+        return {k: fast_json_copy(v) for k, v in value.items()}
+    if value_type is list:
+        return [fast_json_copy(item) for item in value]
+    if value_type is tuple:
+        return tuple(fast_json_copy(item) for item in value)
+    return copy.deepcopy(value)

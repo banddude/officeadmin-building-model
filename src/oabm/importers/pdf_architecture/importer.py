@@ -349,10 +349,14 @@ def _anchor(value: str) -> str:
     return token or "unnamed"
 
 
+_SHEET_ANCHOR_RE = re.compile(r"\b([A-Z]{1,3}\d+(?:[.-]\d+)*)\b", re.IGNORECASE)
+_SHEET_ANCHOR_HYPHEN_RE = re.compile(r"\b([A-Z]{1,3}-\d+(?:[.-]\d+)*(?:\s+[A-Z])?)\b", re.IGNORECASE)
+
+
 def _sheet_anchor(page: PdfPageObservation) -> str | None:
     """Return a stable sheet identifier when one is explicitly printed."""
 
-    pattern = re.compile(r"\b([A-Z]{1,3}\d+(?:[.-]\d+)*)\b", re.IGNORECASE)
+    pattern = _SHEET_ANCHOR_RE
     for observation in page.texts:
         match = pattern.search(_clean_text(observation.text))
         if match:
@@ -360,7 +364,7 @@ def _sheet_anchor(page: PdfPageObservation) -> str | None:
     # Some title blocks print the discipline and number with a hyphen
     # (A-110). Keep the legacy match above first so established IDs do not
     # change on sheets that already supplied an anchor.
-    hyphenated = re.compile(r"\b([A-Z]{1,3}-\d+(?:[.-]\d+)*(?:\s+[A-Z])?)\b", re.IGNORECASE)
+    hyphenated = _SHEET_ANCHOR_HYPHEN_RE
     for observation in page.texts:
         match = hyphenated.search(_clean_text(observation.text))
         if match:

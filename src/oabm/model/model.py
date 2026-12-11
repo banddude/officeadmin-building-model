@@ -296,10 +296,16 @@ def validate_model(model: BuildingModel) -> None:
     def scope_exists(owner: Any, path: str) -> bool:
         current = owner
         for segment in path.split("."):
-            if is_dataclass(current) and not isinstance(current, type):
-                if segment not in {item.name for item in fields(current)}:
+            current_type = type(current)
+            dc_fields = getattr(current_type, "__dataclass_fields__", None)
+            if dc_fields is not None and not isinstance(current, type):
+                if segment not in dc_fields:
                     return False
                 current = getattr(current, segment)
+            elif current_type is dict:
+                if segment not in current:
+                    return False
+                current = current[segment]
             elif isinstance(current, Mapping) and segment in current:
                 current = current[segment]
             else:

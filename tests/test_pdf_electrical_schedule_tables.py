@@ -398,3 +398,60 @@ def test_multiline_wrapped_schedule_cell_binds_to_native_line_sources(tmp_path):
     assert [item["reason_code"] for item in unres_damaged] == [
         "lighting_schedule_cell_source_unresolved"
     ]
+
+
+def test_stacked_unruled_schedule_rows_split_while_wrapped_cells_stay_intact(tmp_path):
+    """A ruled schedule band containing multiple stacked unruled rows splits into
+    1:1-bound rows when columns share native row-line sources, while a band with
+    a genuinely wrapped multi-line cell stays intact as a single row."""
+    path = tmp_path / "stacked-unruled-rows.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=520, height=380)
+    commands = [
+        "0.7 w",
+        "40 120 440 220 re S",
+        "40 310 m 480 310 l S",
+        "40 280 m 480 280 l S",
+        # Band 1 (y 190..280): 3 stacked unruled rows without horizontal dividers
+        "40 190 m 480 190 l S",
+        # Vertical column divider between MARK and DESCRIPTION
+        "140 120 m 140 310 l S",
+        "BT /F1 9 Tf 150 320 Td (LIGHTING FIXTURE SCHEDULE) Tj ET",
+        "BT /F1 9 Tf 48 290 Td (MARK) Tj 100 0 Td (DESCRIPTION) Tj ET",
+        # Three stacked rows inside Band 1, each emitted as a single native line
+        "BT /F1 9 Tf 48 260 Td (T1) Tj 100 0 Td (LINEAR LED STRIP) Tj ET",
+        "BT /F1 9 Tf 48 235 Td (T2) Tj 100 0 Td (PENDANT CYLINDER) Tj ET",
+        "BT /F1 9 Tf 48 210 Td (T3) Tj 100 0 Td (EXIT SIGN COMBO) Tj ET",
+        # Band 2 (y 120..190): single row with a wrapped two-line description
+        "BT /F1 9 Tf 48 165 Td (T4) Tj 100 0 Td (RECESSED DOWNLIGHT) Tj ET",
+        "BT /F1 9 Tf 148 145 Td (WET LOCATION RATED) Tj ET",
+    ]
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
+    })
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(commands).encode("ascii"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+    document = extract_pdf(path)
+    rows, _, unresolved, _ = _parse(document)
+    assert not unresolved
+    assert set(rows) == {(1, "T1"), (1, "T2"), (1, "T3"), (1, "T4")}
+    assert rows[(1, "T1")].fields == {"tag": "T1", "description": "LINEAR LED STRIP"}
+    assert rows[(1, "T2")].fields == {"tag": "T2", "description": "PENDANT CYLINDER"}
+    assert rows[(1, "T3")].fields == {"tag": "T3", "description": "EXIT SIGN COMBO"}
+    assert rows[(1, "T4")].fields == {
+        "tag": "T4",
+        "description": "RECESSED DOWNLIGHT WET LOCATION RATED",
+    }
+    assert len(rows[(1, "T1")].source_element_ids) == 1
+    assert len(rows[(1, "T2")].source_element_ids) == 1
+    assert len(rows[(1, "T3")].source_element_ids) == 1
+    assert len(rows[(1, "T4")].source_element_ids) == 2

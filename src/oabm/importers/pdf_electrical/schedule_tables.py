@@ -235,7 +235,90 @@ def extract_schedule_tables(
                             cells.append(None)
                             continue
                         cells.append(_bind_cell(row_index, column, bounds, value))
-                    rows.append(cells)
+                    # When a ruled band contains N >= 2 stacked unruled rows
+                    # (missing horizontal dividers), at least two columns bind
+                    # unambiguously to the same sequence of N distinct native
+                    # row-line source IDs, and every populated column has
+                    # exactly N lines each contained verbatim in the
+                    # corresponding native row line. Split such bands into N
+                    # 1:1-bound rows while leaving wrapped multi-line cells
+                    # untouched.
+                    raw_lines_by_col: list[list[str]] = [
+                        [_clean(line) for line in (value or "").splitlines() if _clean(line)]
+                        if bounds is not None
+                        else []
+                        for bounds, value in zip(row.cells, values)
+                    ]
+                    anchored_sequences: dict[tuple[str, ...], int] = defaultdict(int)
+                    for c in cells:
+                        if c is None:
+                            continue
+                        t_lines = c.get("text_lines") or ()
+                        s_ids = tuple(c["source_element_ids"])
+                        if len(t_lines) >= 2 and len(s_ids) == len(t_lines):
+                            anchored_sequences[s_ids] += 1
+                    split_rows: list[list[dict[str, Any] | None]] | None = None
+                    if is_full_grid and anchored_sequences:
+                        best_ids, anchor_count = max(
+                            anchored_sequences.items(),
+                            key=lambda kv: (kv[1], len(kv[0])),
+                        )
+                        n_sub = len(best_ids)
+                        if anchor_count >= 2 and n_sub >= 2:
+                            text_by_id = {
+                                item.element_id: _clean(item.text)
+                                for item in texts
+                                if item.page == number and item.element_id in best_ids
+                            }
+                            populated_cols = [
+                                col_idx
+                                for col_idx, c in enumerate(cells)
+                                if c is not None and c["text"]
+                            ]
+                            if (
+                                len(text_by_id) == n_sub
+                                and len(populated_cols) >= 2
+                                and all(
+                                    len(raw_lines_by_col[col_idx]) == n_sub
+                                    and all(
+                                        raw_lines_by_col[col_idx][k]
+                                        in text_by_id[best_ids[k]]
+                                        for k in range(n_sub)
+                                    )
+                                    for col_idx in populated_cols
+                                )
+                            ):
+                                split_rows = []
+                                for sub_idx, src_id in enumerate(best_ids):
+                                    sub_cells: list[dict[str, Any] | None] = []
+                                    for col_idx, c in enumerate(cells):
+                                        if c is None:
+                                            sub_cells.append(None)
+                                            continue
+                                        col_lines = raw_lines_by_col[col_idx]
+                                        if col_lines:
+                                            sub_cells.append({
+                                                "element_id": f"{table_id}:r{row_index}_{sub_idx}:c{col_idx}",
+                                                "text": col_lines[sub_idx],
+                                                "evidence_kind": "derived-cell",
+                                                "method": "pdf-ruled-cell-source-binding",
+                                                "bbox_pt": list(c["bbox_pt"]),
+                                                "source_element_ids": [src_id],
+                                            })
+                                        else:
+                                            sub_cells.append({
+                                                "element_id": f"{table_id}:r{row_index}_{sub_idx}:c{col_idx}",
+                                                "text": "",
+                                                "evidence_kind": "derived-cell",
+                                                "method": "pdf-ruled-cell-source-binding",
+                                                "bbox_pt": list(c["bbox_pt"]),
+                                                "source_element_ids": [],
+                                            })
+                                    split_rows.append(sub_cells)
+                    if split_rows is not None:
+                        rows.extend(split_rows)
+                    else:
+                        rows.append(cells)
                     if is_full_grid:
                         seen_ruled_multi_col = True
                 result[number].append({

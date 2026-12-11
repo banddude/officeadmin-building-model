@@ -38,6 +38,15 @@ _ATTR={'id','class','style','x','y','x1','y1','x2','y2','cx','cy','r','rx','ry',
        'markerUnits','orient','refX','refY','patternUnits','patternContentUnits','patternTransform',
        'filterUnits','primitiveUnits','in','result','dx','dy','rotate','textLength','lengthAdjust','type'}|_STYLE
 _URL=re.compile(r'url\(\s*[\"\']?#([A-Za-z0-9_.:$-]+)[\"\']?\s*\)',re.I)
+_GEOM_ATTRS=frozenset({'d','points','transform','patternTransform','viewBox','x','y','x1','y1','x2','y2','cx','cy','r','rx','ry','width','height','markerWidth','markerHeight','refX','refY','dx','dy','rotate'})
+_NONFINITE_RE=re.compile(r'(?i)nan|inf')
+_NUM_RE=re.compile(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?')
+_IDENT_RE=re.compile(r'[A-Za-z0-9_.:$-]{1,160}')
+_UNSAFE_CSS_RE=re.compile(r'url\s*\(|expression\s*\(|var\s*\(',re.I)
+_CSS_LENGTH_PROPS=frozenset({'font-size','stroke-width','stroke-dasharray','stroke-dashoffset','letter-spacing','word-spacing'})
+_CSS_SPLIT_RE=re.compile(r'[\s,]+')
+_CSS_LENGTH_RE=re.compile(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?(?:px|mm|cm|in|pt|pc)?')
+_CSS_WIDE_VALUES=frozenset({'inherit','initial','unset','revert','revert-layer'})
 
 
 @dataclass(frozen=True)
@@ -147,13 +156,14 @@ def render_native_vector(asset, drawing_bounds_mm):
             if key.startswith('{http://www.ifcopenshell.org/ns}') or key.startswith('data-') or key=='{http://www.w3.org/XML/1998/namespace}space':continue
             if key not in _ATTR:raise ValueError('unsupported native SVG attribute: '+key)
             if len(value)>2_000_000:raise ValueError('native attribute budget exceeded')
-            if key in {'d','points','transform','patternTransform','viewBox','x','y','x1','y1','x2','y2','cx','cy','r','rx','ry','width','height','markerWidth','markerHeight','refX','refY','dx','dy','rotate'}:
-                if re.search(r'(?i)nan|inf',value):raise ValueError('nonfinite native geometry')
-                numbers=re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?',value)
-                if any(not math.isfinite(float(n)) or abs(float(n))>1e7 for n in numbers):raise ValueError('bounded finite native geometry required')
+            if key in _GEOM_ATTRS:
+                if _NONFINITE_RE.search(value):raise ValueError('nonfinite native geometry')
+                for n in _NUM_RE.findall(value):
+                    v=float(n)
+                    if not math.isfinite(v) or abs(v)>1e7:raise ValueError('bounded finite native geometry required')
         if 'id' in node.attrib:
             ident=node.get('id')
-            if not re.fullmatch(r'[A-Za-z0-9_.:$-]{1,160}',ident) or ident in ids:raise ValueError('unique bounded native IDs required')
+            if not _IDENT_RE.fullmatch(ident) or ident in ids:raise ValueError('unique bounded native IDs required')
             ids[ident]=prefix+ident
     def safe_value(value):
         if any(c in value for c in ['<','>','\\',';','{','}','!','/*','*/']):raise ValueError('unsupported native CSS escape/markup/declaration boundary/comment')
@@ -168,7 +178,7 @@ def render_native_vector(asset, drawing_bounds_mm):
                 or tinycss2.serialize(parsed[1].value)!='ok' or errors(parsed[0].value)):
             raise ValueError('unsupported native CSS value/declaration boundary')
         remaining=_URL.sub('',value)
-        if re.search(r'url\s*\(|expression\s*\(|var\s*\(',remaining,re.I):raise ValueError('external/active native CSS refused')
+        if _UNSAFE_CSS_RE.search(remaining):raise ValueError('external/active native CSS refused')
         for match in _URL.finditer(value):
             if match.group(1) not in ids:raise ValueError('native CSS references missing local resource')
         return _URL.sub(lambda m:'url(#'+ids[m.group(1)]+')',value)
@@ -177,22 +187,22 @@ def render_native_vector(asset, drawing_bounds_mm):
         for d in tinycss2.parse_declaration_list(tokens,skip_comments=True,skip_whitespace=True):
             if d.type!='declaration' or d.lower_name not in _STYLE:raise ValueError('unsupported native CSS declaration')
             value=tinycss2.serialize(d.value).strip();safe_value(value)
-            if d.lower_name in {'font-size','stroke-width','stroke-dasharray','stroke-dashoffset','letter-spacing','word-spacing'}:
+            if d.lower_name in _CSS_LENGTH_PROPS:
                 if value not in {'none','normal'}:
-                    parts=re.split(r'[\s,]+',value)
-                    if any(not re.fullmatch(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?(?:px|mm|cm|in|pt|pc)?',part) for part in parts):
+                    parts=_CSS_SPLIT_RE.split(value)
+                    if any(not _CSS_LENGTH_RE.fullmatch(part) for part in parts):
                         raise ValueError('relative/inherited native CSS lengths require an explicit computed-value adapter')
             out.append((d.lower_name,value,d.important))
         return out
     def validate_cascade_value(key,value):
         safe_value(value)
-        if value.lower() in {'inherit','initial','unset','revert','revert-layer'}:
+        if value.lower() in _CSS_WIDE_VALUES:
             raise ValueError('native CSS-wide values require an explicit computed-value adapter')
-        if key in {'font-size','stroke-width','stroke-dasharray','stroke-dashoffset','letter-spacing','word-spacing'}:
+        if key in _CSS_LENGTH_PROPS:
             special=(key=='stroke-dasharray' and value=='none') or (key in {'letter-spacing','word-spacing'} and value=='normal')
             if not special:
-                parts=re.split(r'[\s,]+',value)
-                if any(not re.fullmatch(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?(?:px|mm|cm|in|pt|pc)?',part) for part in parts):
+                parts=_CSS_SPLIT_RE.split(value)
+                if any(not _CSS_LENGTH_RE.fullmatch(part) for part in parts):
                     raise ValueError('relative/inherited native CSS lengths require an explicit computed-value adapter')
     matcher=cssselect2.Matcher()
     for style in [n for n in nodes if n.tag==f'{{{SVG}}}style']:

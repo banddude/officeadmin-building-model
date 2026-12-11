@@ -1444,6 +1444,14 @@ _CONSTRUCTION_LEVEL_TITLE_RE = re.compile(
 )
 
 
+_LEGEND_PLACEHOLDER_RE = re.compile(r"[+\s/-]*X[X.\s]*")
+_LEGEND_ELEV_DESC_RE = re.compile(r"(?:FINISH(?:ED)? FLOOR(?: ELEV(?:ATION)?\.?)?|ELEV(?:ATION)?\.)")
+_ELEV_PREFIX_RE = re.compile(r"\bEL\.?\s*[:=]")
+_ELEV_METRIC_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*M\b")
+_ELEV_NEG_RE = re.compile(r"(?:ELEVATION|\bEL\.?)\s*[:=]?\s*-")
+_CLG_HT_RE = re.compile(r"\bCLG(?:\.|\s)\s*(?:HT|HEIGHT)?\b")
+
+
 def _legend_level_example(page: PdfPageObservation, candidate: PdfTextObservation) -> bool:
     """Recognize a labeled placeholder elevation-tag example, not an actual level.
 
@@ -1467,10 +1475,10 @@ def _legend_level_example(page: PdfPageObservation, candidate: PdfTextObservatio
         ix, iy = item.center_pt
         if text in {"LEGEND", "SYMBOLS", "TAGS", "SYMBOL LEGEND"}:
             heading |= 0 < iy - cy <= 24 * height and abs(ix - cx) <= 24 * height
-        if re.fullmatch(r"[+\s/-]*X[X.\s]*", text):
+        if _LEGEND_PLACEHOLDER_RE.fullmatch(text):
             placeholder |= (0 < iy - cy <= 3 * height
                             and min(x1, item.bbox_pt[2]) > max(x0, item.bbox_pt[0]))
-        if re.fullmatch(r"(?:FINISH(?:ED)? FLOOR(?: ELEV(?:ATION)?\.?)?|ELEV(?:ATION)?\.)", text):
+        if _LEGEND_ELEV_DESC_RE.fullmatch(text):
             description |= (0 <= item.bbox_pt[0] - x1 <= 12 * height
                             and abs(iy - cy) <= 3 * height)
     return heading and placeholder and description
@@ -1524,14 +1532,14 @@ def _elevation_from_text(page: PdfPageObservation) -> tuple[float, PdfTextObserv
     for item in page.texts:
         text = _clean_text(item.text)
         upper = text.upper()
-        if not ("ELEVATION" in upper or re.search(r"\bEL\.?\s*[:=]", upper)):
+        if not ("ELEVATION" in upper or _ELEV_PREFIX_RE.search(upper)):
             continue
-        metric = re.search(r"(-?\d+(?:\.\d+)?)\s*M\b", upper)
+        metric = _ELEV_METRIC_RE.search(upper)
         if metric:
             return (float(metric.group(1)), item)
         dim = _find_dimension(text)
         if dim:
-            sign = -1.0 if re.search(r"(?:ELEVATION|\bEL\.?)\s*[:=]?\s*-", upper) else 1.0
+            sign = -1.0 if _ELEV_NEG_RE.search(upper) else 1.0
             return (sign * dim[0], item)
     return None
 
@@ -1540,7 +1548,7 @@ def _ceiling_height_notes(page: PdfPageObservation) -> tuple[tuple[PdfTextObserv
     result: list[tuple[PdfTextObservation, float]] = []
     for item in page.texts:
         upper = item.text.upper()
-        if "CEILING HEIGHT" in upper or re.search(r"\bCLG(?:\.|\s)\s*(?:HT|HEIGHT)?\b", upper):
+        if "CEILING HEIGHT" in upper or _CLG_HT_RE.search(upper):
             dim = _find_dimension(item.text)
             if dim and dim[0] > 0:
                 result.append((item, dim[0]))

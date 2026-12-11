@@ -59,16 +59,18 @@ def build_layer_review(delivery, *, review_config, source_references, evidence=N
         raise ValueError('layer review requires a source-bound GLB delivery and explicit ReviewConfig')
     model=BuildingModel.from_dict(_admit_json(delivery.source_model_json,'canonical model'))
     verify_layer_delivery(model,delivery)
-    request=delivery.to_dict()['request']
+    delivery_payload=delivery.to_dict()
+    request=delivery_payload['request']
     confidence=build_confidence_review(model,review_config,physical_routes=request['physical_routes'],building_assemblies=True,evidence=evidence)
     bundle=build_review_bundle(model,glb_bytes=delivery.glb_bytes,model_reference=model_reference,
         glb_reference=glb_reference,confidence_manifest=confidence,confidence_reference=confidence_reference,
         source_reference_mapping_reference=source_reference_mapping_reference,source_references=source_references,
-        glb_options=delivery.to_dict()['export_options'],building_assemblies=True)
-    source_rows=bundle.to_dict()['artifacts']['source_reference_mapping']['items']
+        glb_options=delivery_payload['export_options'],building_assemblies=True)
+    bundle_payload=bundle.to_dict()
+    source_rows=bundle_payload['artifacts']['source_reference_mapping']['items']
     artifacts=dict(zip(KEYS,(delivery.source_model_json.encode(),delivery.glb_bytes,
         confidence.to_json(indent=None).encode(),_canonical_json_bytes(source_rows)),strict=True))
-    transport={'kind':'officeadmin.bim-review-file','version':'1.0.0','bundle':bundle.to_dict(),
+    transport={'kind':'officeadmin.bim-review-file','version':'1.0.0','bundle':bundle_payload,
         'artifacts':{key:base64.b64encode(value).decode('ascii') for key,value in artifacts.items()}}
     text=json.dumps(transport,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
     _admit_json(text,'layer review file',byte_limit=MAX_REVIEW_BYTES)
@@ -102,17 +104,18 @@ def read_layer_review(review_file_json,selection_manifest_json):
     verify_layer_delivery(model,delivery)
     confidence=ConfidenceReviewManifest.from_dict(_admit_json(artifacts['confidence_review'],'confidence'))
     source_rows=_admit_json(artifacts['source_reference_mapping'],'source mapping')
-    if source_rows!=bundle.to_dict()['artifacts']['source_reference_mapping']['items']:
+    bundle_payload=bundle.to_dict()
+    if source_rows!=bundle_payload['artifacts']['source_reference_mapping']['items']:
         raise ValueError('review source mapping disagrees with bundle')
     source_refs={(row['source_kind'],row['source_id']):row['reference'] for row in source_rows}
-    args=bundle.to_dict()['artifacts']
+    args=bundle_payload['artifacts']
     # Evidence bindings must also reproduce; do not silently drop crop evidence.
     verified=build_review_bundle(model,glb_bytes=artifacts['glb'],model_reference=args['canonical_model']['reference'],
         glb_reference=args['glb']['reference'],confidence_manifest=confidence,
         confidence_reference=args['confidence_review']['reference'],
         source_reference_mapping_reference=args['source_reference_mapping']['reference'],source_references=source_refs,
         glb_options=selection['export_options'],building_assemblies=True)
-    if verified.to_dict()!=bundle.to_dict():raise ValueError('review bundle does not match retained canonical artifacts')
+    if verified.to_dict()!=bundle_payload:raise ValueError('review bundle does not match retained canonical artifacts')
     from oabm.qa.confidence_review import EvidenceReference
     crops={crop['ref_id']:crop for item in confidence.items for crop in item.crops}
     expected=build_layer_review(delivery,review_config=ReviewConfig(confidence.confidence_threshold),source_references=source_refs,

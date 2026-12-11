@@ -347,13 +347,14 @@ def to_ifc(
         parent=model_context,
     )
 
+    model_document = model.to_dict()
     header = {
         "model_id": model.model_id,
         "name": model.name,
         "schema_version": model.schema_version,
-        "coordinate_system": model.to_dict()["coordinate_system"],
-        "provenance": model.to_dict()["provenance"],
-        "attributes": model.to_dict()["attributes"],
+        "coordinate_system": model_document["coordinate_system"],
+        "provenance": model_document["provenance"],
+        "attributes": model_document["attributes"],
     }
     _add_canonical_pset(ifc, project, "model", 0, header)
 
@@ -377,8 +378,6 @@ def to_ifc(
     entity_ifc: dict[str, Any] = {}
     storeys: dict[str, Any] = {}
     spaces: dict[str, Any] = {}
-
-    model_document = model.to_dict()
     fitting_selections_by_fitting = {row.fitting_id: row for row in model.fitting_selections}
 
     for ordinal, level in enumerate(model.levels):

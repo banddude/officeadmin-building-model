@@ -288,11 +288,16 @@ def main() -> None:
         space_results = []
         space_rects = []
         spaces = {space.id: space for space in model.spaces}
-        if any(a['shade'] for a in spec.get('space_annotations', [])):
+        space_annotations = spec.get('space_annotations', [])
+        space_provenance_by_id = (
+            {row['id']: row['provenance'] for row in model.to_dict()['spaces']}
+            if space_annotations else {}
+        )
+        if any(a['shade'] for a in space_annotations):
             css = out / 'drawings/assets/default.css'
             with css.open('a') as stream:
                 stream.write('\n.oabm-space-area { fill:#e6f1f7; fill-opacity:0.45; stroke:#426b83; stroke-width:0.18; }\n')
-        for index, annotation in enumerate(spec.get('space_annotations', [])):
+        for index, annotation in enumerate(space_annotations):
             space = spaces[annotation['source_id']]
             area, centroid, anchor, rect = space_label_placement(space, annotation, spec, devices, space_rects)
             space_rects.append(rect)
@@ -340,7 +345,7 @@ def main() -> None:
                                   'annotation_guid': ann.GlobalId, 'fill_guid': fill_guid,
                                   'source_polygon_area_m2': area, 'display_area_unit': annotation['area_unit'],
                                   'label': label, 'centroid_xy_m': centroid, 'anchor_xy_m': anchor, 'net_area_verified': False,
-                                  'provenance': model.to_dict()['spaces'][next(i for i, s in enumerate(model.spaces) if s.id == space.id)]['provenance']})
+                                  'provenance': space_provenance_by_id[space.id]})
         selected = {e.GlobalId for e in tool.Drawing.get_drawing_elements(drawing) if hasattr(e, 'GlobalId')}
         coverage = [{'canonical_id': cid, **mapping,
                      'selection': ('explicitly_excluded' if cid in spec['exclude_ids'] or mapping['ifc_guid'] in spec.get('native_exclude_guids',[]) else

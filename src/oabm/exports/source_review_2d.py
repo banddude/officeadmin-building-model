@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from oabm.model import ContractError
-from oabm.proposals.contracts import Portable, digest, fingerprint, text, _finite
+from oabm.proposals.contracts import _portable as _contract_portable, Portable, digest, fingerprint, text, _finite
 from oabm.proposals.symbols import CATEGORIES
 from oabm.proposals.takeoff import SourceImage, _validate_rendered_images
 from oabm.importers.pdf_electrical.symbol_stage import build_symbol_review
@@ -168,7 +168,7 @@ def export_source_review_2d(*, project_id: str, title: str, runs: Sequence,
         raise ContractError('stale source review fingerprint')
     if not frames or len(frames)>24 or any(not isinstance(f,SourceReviewFrame) for f in frames):
         raise ContractError('review requires bounded typed page frames')
-    frames=tuple(SourceReviewFrame.from_dict(f.to_dict()) for f in frames)
+    frames=tuple(SourceReviewFrame.from_dict(_contract_portable(f)) for f in frames)
     if len({f.frame_id for f in frames})!=len(frames) or len({_key(f.background.source) for f in frames})!=len(frames):
         raise ContractError('page-local review frames must be unique')
     if len({f.background.id for f in frames})!=len(frames):
@@ -194,7 +194,7 @@ def export_source_review_2d(*, project_id: str, title: str, runs: Sequence,
     assertion_map={}
     if len(assertions)>len(proposals) or any(not isinstance(a,SourceReviewAssertion) for a in assertions):
         raise ContractError('invalid source assertion list')
-    assertions=tuple(SourceReviewAssertion.from_dict(a.to_dict()) for a in assertions)
+    assertions=tuple(SourceReviewAssertion.from_dict(_contract_portable(a)) for a in assertions)
     for a in assertions:
         if a.proposal_id in assertion_map or a.proposal_id not in proposals:
             raise ContractError('source assertion references duplicate or absent proposal')
@@ -207,7 +207,7 @@ def export_source_review_2d(*, project_id: str, title: str, runs: Sequence,
     for child in pending_splits:
         if not isinstance(child,PendingSourceSplit) or child.child_id in split_ids or child.child_id in proposals:
             raise ContractError('split children require unique review identities')
-        child=PendingSourceSplit.from_dict(child.to_dict())
+        child=PendingSourceSplit.from_dict(_contract_portable(child))
         parent=proposals.get(child.parent_proposal_id);a=assertion_map.get(child.parent_proposal_id)
         if parent is None or child.parent_proposal_fingerprint!=digest(parent) or a is None or a.decision!='split_required':
             raise ContractError('split requires exact parent and split review assertion')

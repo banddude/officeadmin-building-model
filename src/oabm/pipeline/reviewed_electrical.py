@@ -1,5 +1,6 @@
 """Saved review -> canonical inventory and review/export artifacts, without delivery I/O."""
 from __future__ import annotations
+from oabm.proposals.contracts import _portable as _contract_portable
 
 from oabm.model import reject_physical_routes
 import hashlib
@@ -127,7 +128,7 @@ def deliver_reviewed_electrical(
         if circuit_design is not None:
             from .reviewed_circuit_design import ReviewedCircuitRequest
             if not isinstance(circuit_design,ReviewedCircuitRequest):raise ContractError("typed reviewed circuit request required")
-            circuit_design=ReviewedCircuitRequest.from_dict(circuit_design.to_dict())
+            circuit_design=ReviewedCircuitRequest.from_dict(_contract_portable(circuit_design))
             report["stages"]["circuit_design"]={"status":"not_run"}
         expected=set(KINDS)|({"ifc"} if include_ifc else set())
         if circuit_design is not None:expected.add("circuit_design")

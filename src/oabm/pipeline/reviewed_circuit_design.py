@@ -7,7 +7,7 @@ import math
 from typing import Any
 
 from oabm.model import BuildingModel, ContractError, Port, Pose, Point3, Vector3, Provenance, RuleReference
-from oabm.proposals.contracts import Portable, digest, fingerprint, text
+from oabm.proposals.contracts import _portable as _contract_portable, Portable, digest, fingerprint, text
 from oabm.importers.pdf_electrical.placement_assertions import PlacementEvidence
 from oabm.routing import CircuitDesignRules, RoutingOptions, NoRouteError, design_proposed_circuits
 
@@ -106,7 +106,7 @@ def _profile(values, cls, label):
 
 def apply_reviewed_circuit_design(model, *, request, base_model, review, assertion_review, dispositions, evidence_documents):
     """All-or-nothing for one explicit design request; missing facts defer it."""
-    request = ReviewedCircuitRequest.from_dict(request.to_dict())
+    request = ReviewedCircuitRequest.from_dict(_contract_portable(request))
     if (request.model_fingerprint != digest(base_model.to_dict()) or request.symbol_review_fingerprint != review.fingerprint
             or request.assertion_review_fingerprint != assertion_review.fingerprint):
         raise ContractError("stale reviewed circuit request binding")

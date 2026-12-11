@@ -5,6 +5,7 @@ representation, not a parametric manufacturer model. Native shape/placement or
 parent edits are refused rather than silently retaining incompatible metadata.
 """
 from __future__ import annotations
+import math
 import numpy as np
 import ifcopenshell.util.placement
 import ifcopenshell.util.unit
@@ -57,6 +58,7 @@ def validate_native_assemblies(model, canonical_items, error_type):
             or representations[0].RepresentationType != "Curve3D" or len(representations[0].Items) != 1
             or not representations[0].Items[0].is_a("IfcPolyline")):
             raise error_type(f'{assembly.id}: aggregate host must retain exactly its source Axis; native Body/extra geometry is unsupported')
+    unit_scale_cache: dict[int, float] = {}
     for component in model.assembly_components:
         product=canonical_items[component.id][0]
         if product.Name != (component.name or component.part_key):
@@ -79,48 +81,98 @@ def validate_native_assemblies(model, canonical_items, error_type):
             raise error_type(f'{component.id}: invalid native assembly coordinates')
         matrix=ifcopenshell.util.placement.get_local_placement(product.ObjectPlacement)
         world=(matrix@np.column_stack((coords,np.ones(len(coords)))).T).T[:,:3]
-        world*=ifcopenshell.util.unit.calculate_unit_scale(product.file)
+        file_key = id(product.file)
+        unit_scale = unit_scale_cache.get(file_key)
+        if unit_scale is None:
+            unit_scale = ifcopenshell.util.unit.calculate_unit_scale(product.file)
+            unit_scale_cache[file_key] = unit_scale
+        world *= unit_scale
         if not np.allclose(world,np.asarray(vertices),atol=1e-8,rtol=0):
             raise error_type(f'{component.id}: native assembly geometry/placement edited; update canonical geometry and regenerate')
     _validate_emitted_geometry_graph(model, canonical_items, error_type)
 
 
-def _same_native_value(actual, expected):
+_IGNORED_GEOM_KEYS = frozenset({'Name', 'Description', 'ProfileName', 'TagList'})
+_SINGULAR_RELS = (
+    ('ContainedInStructure', 'RelatingStructure'),
+    ('Decomposes', 'RelatingObject'),
+    ('Nests', 'RelatingObject'),
+    ('HasOpenings', 'RelatedOpeningElement'),
+    ('VoidsElements', 'RelatingBuildingElement'),
+    ('HasFillings', 'RelatedBuildingElement'),
+    ('FillsVoids', 'RelatingOpeningElement'),
+)
+
+
+def _same_native_value(actual, expected, _isfinite=math.isfinite):
     """ID-free native shape graph equality, with metre/rotation roundoff only."""
+    et = type(expected)
+    if et is float:
+        at = type(actual)
+        return (at is float or at is int) and _isfinite(actual) and abs(actual - expected) <= 1e-8
+    if et is tuple or et is list:
+        at = type(actual)
+        if not (at is tuple or at is list or isinstance(actual, (tuple, list))):
+            return False
+        if len(actual) != len(expected):
+            return False
+        for a, b in zip(actual, expected):
+            if not _same_native_value(a, b):
+                return False
+        return True
+    if et is dict:
+        if type(actual) is not dict and not isinstance(actual, dict):
+            return False
+        if actual.keys() != expected.keys():
+            return False
+        for key, value in expected.items():
+            if not _same_native_value(actual[key], value):
+                return False
+        return True
+    if et is type(actual):
+        return actual == expected
     if isinstance(expected, dict):
         return isinstance(actual, dict) and actual.keys() == expected.keys() and all(
             _same_native_value(actual[key], value) for key, value in expected.items())
     if isinstance(expected, (tuple, list)):
         return isinstance(actual, (tuple, list)) and len(actual) == len(expected) and all(
             _same_native_value(a, b) for a, b in zip(actual, expected))
-    if type(expected) is float:
-        return type(actual) in (int, float) and np.isfinite(actual) and abs(actual - expected) <= 1e-8
-    return type(actual) is type(expected) and actual == expected
+    return False
+
+
+def _geometry_only(value, _ignored=_IGNORED_GEOM_KEYS):
+    vt = type(value)
+    if vt is float or vt is int or vt is str or value is None or vt is bool:
+        return value
+    if vt is tuple or vt is list:
+        return tuple(_geometry_only(child) for child in value)
+    if vt is dict:
+        return {key: _geometry_only(child) for key, child in value.items() if key not in _ignored}
+    if isinstance(value, dict):
+        return {key: _geometry_only(child) for key, child in value.items() if key not in _ignored}
+    if isinstance(value, (tuple, list)):
+        return tuple(_geometry_only(child) for child in value)
+    return value
 
 
 def _native_geometry_graph(product, error_type):
     if product.ObjectPlacement is None:
         raise error_type('assembly-related native product requires its exported placement')
-    def info(entity):
-        def geometry_only(value):
-            if isinstance(value,dict):
-                return {key:geometry_only(child) for key,child in value.items() if key not in {'Name','Description','ProfileName','TagList'}}
-            if isinstance(value,(tuple,list)):return tuple(geometry_only(child) for child in value)
-            return value
-        return geometry_only(entity.get_info(recursive=True, include_identifier=False)) if entity is not None else None
+    placement = product.ObjectPlacement
+    representation = product.Representation
     relationships = {}
-    singular = {'ContainedInStructure': 'RelatingStructure', 'Decomposes': 'RelatingObject',
-        'Nests': 'RelatingObject', 'HasOpenings': 'RelatedOpeningElement',
-        'VoidsElements': 'RelatingBuildingElement', 'HasFillings': 'RelatedBuildingElement',
-        'FillsVoids': 'RelatingOpeningElement'}
-    for inverse, attribute in singular.items():
+    for inverse, attribute in _SINGULAR_RELS:
         relationships[inverse] = sorted(str(getattr(getattr(rel, attribute), 'GlobalId', None))
             for rel in getattr(product, inverse, ()))
     for inverse in ('IsDecomposedBy', 'IsNestedBy'):
         relationships[inverse] = sorted(tuple(sorted(str(getattr(child, 'GlobalId', None))
             for child in rel.RelatedObjects)) for rel in getattr(product, inverse, ()))
-    return {'class': product.is_a(), 'placement': info(product.ObjectPlacement),
-        'representation': info(product.Representation), 'relationships': relationships}
+    return {
+        'class': product.is_a(),
+        'placement': _geometry_only(placement.get_info(recursive=True, include_identifier=False)) if placement is not None else None,
+        'representation': _geometry_only(representation.get_info(recursive=True, include_identifier=False)) if representation is not None else None,
+        'relationships': relationships,
+    }
 
 
 def _validate_emitted_geometry_graph(model, canonical_items, error_type):

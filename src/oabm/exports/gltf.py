@@ -1256,25 +1256,72 @@ def _build_document(
     if options.groups:
         wire_memberships = frozenset((conductor.id, route_id)
             for conductor in model.conductors for route_id in conductor.route_ids)
+        use_fast_index = _group_member_indices is _DEFAULT_GROUP_MEMBER_INDICES
+        nodes_by_name: dict[str, list[int]] = {}
+        components_by_owner: dict[str, list[int]] = {}
+        wire_nodes_by_route: dict[str, list[int]] = {}
+        nodes_with_children: list[dict[str, Any]] = []
+        for idx, node in enumerate(nodes):
+            if "children" in node:
+                nodes_with_children.append(node)
+            if not use_fast_index:
+                continue
+            name = node["name"]
+            nodes_by_name.setdefault(name, []).append(idx)
+            extras = node.get("extras")
+            if extras:
+                if (
+                    name not in explicit_members
+                    and extras.get("canonical_type") == "building_assembly_component"
+                ):
+                    for owner_key in ("owner_id", "host_id", "parent_host_id"):
+                        owner_val = extras.get(owner_key)
+                        if owner_val is not None:
+                            components_by_owner.setdefault(owner_val, []).append(idx)
+                route_id = extras.get("route_id")
+                if route_id is not None and (extras.get("canonical_id"), route_id) in wire_memberships:
+                    wire_nodes_by_route.setdefault(route_id, []).append(idx)
         moved: set[int] = set()
         for group_name, member_ids in options.groups:
             indices: list[int] = []
-            for member_id in sorted(member_ids):
-                found = _group_member_indices(
-                    member_id, nodes,
-                    wire_memberships=wire_memberships, explicit_members=explicit_members,
-                )
-                if found:
-                    indices.extend(found)
-                else:
-                    unmatched_group_ids += 1
+            if use_fast_index:
+                for member_id in sorted(member_ids):
+                    matched = False
+                    direct = nodes_by_name.get(member_id)
+                    if direct:
+                        indices.extend(direct)
+                        matched = True
+                    outline = nodes_by_name.get(f"outline:{member_id}")
+                    if outline:
+                        indices.extend(outline)
+                        matched = True
+                    comp = components_by_owner.get(member_id)
+                    if comp:
+                        indices.extend(comp)
+                        matched = True
+                    wires = wire_nodes_by_route.get(member_id)
+                    if wires:
+                        indices.extend(wires)
+                        matched = True
+                    if not matched:
+                        unmatched_group_ids += 1
+            else:
+                for member_id in sorted(member_ids):
+                    found = _group_member_indices(
+                        member_id, nodes,
+                        wire_memberships=wire_memberships, explicit_members=explicit_members,
+                    )
+                    if found:
+                        indices.extend(found)
+                    else:
+                        unmatched_group_ids += 1
             children = [index for index in sorted(set(indices)) if index not in moved]
             # Moving a member under a caller group must keep the scene a tree.
             # Logical assembly membership remains explicit in canonical extras.
-            if model.schema_version in SUPPORT_SCHEMA_VERSIONS:
-                for existing in nodes:
-                    if "children" in existing:
-                        existing["children"]=[i for i in existing["children"] if i not in children]
+            if children and model.schema_version in SUPPORT_SCHEMA_VERSIONS:
+                children_set = set(children)
+                for existing in nodes_with_children:
+                    existing["children"] = [i for i in existing["children"] if i not in children_set]
             moved.update(children)
             group_extras: dict[str, Any] = {
                 "group": group_name,
@@ -1438,6 +1485,9 @@ def _group_member_indices(
         elif route_key is not None and _wire_route_segment(node["name"]) == route_key:
             indices.append(index)
     return indices
+
+
+_DEFAULT_GROUP_MEMBER_INDICES = _group_member_indices
 
 
 def _wire_route_segment(node_name: str) -> str | None:

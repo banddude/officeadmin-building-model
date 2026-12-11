@@ -27,8 +27,14 @@ _PORTABLE_PASSTHROUGH_TYPES = frozenset((str, float, bool, type(None)))
 _PORTABLE_VEC3_TYPES = frozenset((Point3, Vector3))
 
 
-@lru_cache(maxsize=256)
+_PORTABLE_PLAN_MISS = object()
+_PORTABLE_FIELD_PLAN_CACHE: dict[type, tuple[tuple[str, str | None, bool], ...] | None] = {}
+
+
 def _portable_field_plan(cls: type) -> tuple[tuple[str, str | None, bool], ...]:
+    cached = _PORTABLE_FIELD_PLAN_CACHE.get(cls, _PORTABLE_PLAN_MISS)
+    if cached is not _PORTABLE_PLAN_MISS and cached is not None:
+        return cached
     hints = get_type_hints(cls)
     is_resolved_param = cls.__name__ == "ResolvedParameter"
     plan: list[tuple[str, str | None, bool]] = []
@@ -41,16 +47,26 @@ def _portable_field_plan(cls: type) -> tuple[tuple[str, str | None, bool], ...]:
             or (origin in (types.UnionType,) and float in args and int not in args)
         )
         plan.append((item.name, "float" if expected_float else None, is_resolved_param and item.name == "value"))
-    return tuple(plan)
+    result = tuple(plan)
+    _PORTABLE_FIELD_PLAN_CACHE[cls] = result
+    return result
 
 
-def _portable(value: Any, *, numeric_hint: str | None = None) -> Any:
+def _portable(
+    value: Any,
+    *,
+    numeric_hint: str | None = None,
+    _passthrough: frozenset[type] = _PORTABLE_PASSTHROUGH_TYPES,
+    _vec3: frozenset[type] = _PORTABLE_VEC3_TYPES,
+    _plan_cache: dict[type, Any] = _PORTABLE_FIELD_PLAN_CACHE,
+    _miss: object = _PORTABLE_PLAN_MISS,
+) -> Any:
     value_type = type(value)
-    if value_type in _PORTABLE_PASSTHROUGH_TYPES:
+    if value_type in _passthrough:
         return value
     if value_type is int:
         return float(value) if numeric_hint == "float" else value
-    if value_type in _PORTABLE_VEC3_TYPES:
+    if value_type in _vec3:
         x = value.x
         y = value.y
         z = value.z
@@ -71,17 +87,29 @@ def _portable(value: Any, *, numeric_hint: str | None = None) -> Any:
             "z": float(z) if type(z) is int else z,
         }
     if value_type is tuple or value_type is list:
-        return [_portable(item) for item in value]
+        return [item if type(item) in _passthrough else _portable(item) for item in value]
     if value_type is dict:
-        return {str(key): _portable(item) for key, item in value.items()}
-    if value_type is not type and hasattr(value_type, "__dataclass_fields__"):
+        return {
+            (key if type(key) is str else str(key)): (
+                item if type(item) in _passthrough else _portable(item)
+            )
+            for key, item in value.items()
+        }
+    plan = _plan_cache.get(value_type, _miss)
+    if plan is _miss:
+        if value_type is not type and hasattr(value_type, "__dataclass_fields__") and not issubclass(value_type, type):
+            plan = _portable_field_plan(value_type)
+        else:
+            plan = None
+            _plan_cache[value_type] = None
+    if plan is not None:
         output = {}
-        for name, field_hint, is_rp_value in _portable_field_plan(value_type):
+        for name, field_hint, is_rp_value in plan:
             child = getattr(value, name)
             if is_rp_value:
                 field_hint = "float" if value.value_kind in {"length", "angle"} else None
             child_type = type(child)
-            if child_type in _PORTABLE_PASSTHROUGH_TYPES:
+            if child_type in _passthrough:
                 output[name] = child
             elif child_type is int:
                 output[name] = float(child) if field_hint == "float" else child

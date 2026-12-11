@@ -7,6 +7,7 @@ from oabm._fast_asdict import fast_asdict as asdict
 from dataclasses import dataclass
 import hashlib
 import json
+from oabm.electrical._portable import portable_json
 import math
 import re
 
@@ -189,4 +190,4 @@ def report_support_coverage(model, *, expected_model_sha256, rules, stations):
               'geometry_screen': 'declared_centerline_station_inside_catalog_envelope',
               'physical_contact_verified': False, 'attachment_capacity_verified': False,
               'code_compliance_verified': False, 'installation_completeness_verified': False}
-    return json.loads(json.dumps(report, sort_keys=True, allow_nan=False))
+    return portable_json(report)

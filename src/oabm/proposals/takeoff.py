@@ -470,7 +470,7 @@ class TakeoffResult(Portable):
         self.raw_output.validate_for(self.request)
 
     def validate_against(self, request, endpoint, *, documents, images):
-        current = TakeoffResult.from_dict(self.to_dict())
+        current = TakeoffResult.from_dict(_portable(self))
         if current.request != request or current.endpoint != endpoint:
             raise ContractError("stale takeoff request or configured endpoint")
         _validate_rendered_images(current.request.images, images, documents)
@@ -478,11 +478,15 @@ class TakeoffResult(Portable):
 
     def unresolved_observations(self, *, documents, images):
         """Return detached importer-compatible rows, without touching a model."""
-        result = TakeoffResult.from_dict(self.to_dict())
+        result = TakeoffResult.from_dict(_portable(self))
         _validate_rendered_images(result.request.images, images, documents)
         target = result.request.target
         page = target.source
         x0, y0, x1, y1 = target.crop_px
+        display_transform_portable = _portable(page.display_transform)
+        render_manifest_dict = target.render_manifest.to_dict()
+        render_manifest_fp = digest(render_manifest_dict)
+        endpoint_portable = _portable(result.endpoint)
         rows = []
         for item in result.raw_output.items:
             a, b, c, d = item.bounds
@@ -512,8 +516,8 @@ class TakeoffResult(Portable):
                 "coordinate_convention": "displayed-page; pixels/normalized top-left; pt bottom-left",
                 "bounds_px": list(px), "bounds_normalized": list(normalized), "bounds_pt": list(pt),
                 "crop_bounds_px": list(target.crop_px),
-                "source_to_display_transform": _portable(page.display_transform),
-                "render_manifest": target.render_manifest.to_dict(),
+                "source_to_display_transform": dict(display_transform_portable),
+                "render_manifest": dict(render_manifest_dict),
                 "position_pt": {"x": (pt[0]+pt[2])/2, "y": (pt[1]+pt[3])/2},
                 "type_proposal": item.type_proposal, "fixture_tag": item.fixture_tag,
                 "confidence": item.confidence, "unknowns": reasons, "source_mark": item.source_mark,
@@ -524,9 +528,9 @@ class TakeoffResult(Portable):
                     confidence=item.confidence, derivation="inferred",
                     attributes={"request_fingerprint": result.request_fingerprint,
                                 "output_fingerprint": result.output_fingerprint,
-                                "endpoint": _portable(result.endpoint),
+                                "endpoint": dict(endpoint_portable),
                                 "source_document_sha256": page.document_sha256,
-                                "render_manifest_fingerprint": digest(target.render_manifest.to_dict())},
+                                "render_manifest_fingerprint": render_manifest_fp},
                 ))],
             })
         return sorted(rows, key=lambda row: row["source_element_id"])
@@ -544,7 +548,8 @@ def run_takeoff_experiment(
     are passed to the registered adapter. Output cannot choose its own endpoint,
     accepted state, source coordinates, circuits or canonical geometry.
     """
-    request = TakeoffRequest.from_dict(request.to_dict())
+    request_payload = _portable(request) if type(request) is TakeoffRequest else request.to_dict()
+    request = TakeoffRequest.from_dict(request_payload)
     endpoint = Endpoint(**_portable(endpoint))
     text(experiment_reason, "explicit experiment authorization", maximum=1024)
     images = dict(images)
@@ -553,7 +558,7 @@ def run_takeoff_experiment(
     if not callable(adapter):
         raise ContractError("configured takeoff adapter is not registered")
     raw = adapter(
-        request.to_dict(), images=dict(images),
+        request_payload, images=dict(images),
         provider_id=endpoint.provider_id, model_alias=endpoint.model_alias,
         prompt_version=request.prompt_version,
     )

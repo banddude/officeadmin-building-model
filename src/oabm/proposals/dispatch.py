@@ -23,20 +23,21 @@ def _availability_reason(exc):
 def _call(request,config,endpoint,adapters):
     # Disposable deep JSON copy on every attempt, including an availability retry.
     # An adapter can mutate its copy; it cannot modify source or trusted inputs.
-    request=RankingRequest.from_dict(request.to_dict())
+    payload=_portable(request)
+    request=RankingRequest.from_dict(payload)
     if request.policy_fingerprint!=config.fingerprint:
         raise ContractError('request routing policy fingerprint differs from dispatcher')
     adapter=adapters.get(endpoint.adapter_id)
     if not callable(adapter):raise ContractError('configured adapter is not registered')
-    return adapter(request.to_dict(),provider_id=endpoint.provider_id,
+    return adapter(payload,provider_id=endpoint.provider_id,
                    model_alias=endpoint.model_alias,prompt_version=request.prompt_version)
 
 
 def dispatch_ranking(request,config,*,adapters,vision_tier='primary',benchmark=None,diagnostic=False):
     if not isinstance(request,RankingRequest) or not isinstance(config,RoutingConfig):
         raise ContractError('dispatcher requires strict typed request/config')
-    request=RankingRequest.from_dict(request.to_dict())
-    config=RoutingConfig.from_dict(config.to_dict())
+    request=RankingRequest.from_dict(_portable(request))
+    config=RoutingConfig.from_dict(_portable(config))
     if not isinstance(diagnostic,bool) or vision_tier not in ('primary','benchmark_secondary'):
         raise ContractError('explicit diagnostic/tier request is malformed')
     if diagnostic:
@@ -60,7 +61,7 @@ def dispatch_ranking(request,config,*,adapters,vision_tier='primary',benchmark=N
     role='vision_luna'
     if vision_tier=='benchmark_secondary':
         if not isinstance(benchmark,VisionBenchmark):raise ContractError('missing measured Luna benchmark')
-        benchmark=VisionBenchmark.from_dict(benchmark.to_dict())
+        benchmark=VisionBenchmark.from_dict(_portable(benchmark))
         benchmark.validate_gate(request,config);role='vision_sol'
     elif benchmark is not None:
         raise ContractError('benchmark does not authorize implicit vision retry')
@@ -74,7 +75,7 @@ def measure_luna_benchmark(cases,config,*,adapters,required_success_count):
     integer(len(cases),'benchmark case count',maximum=16)
     integer(required_success_count,'benchmark required successes',maximum=len(cases))
     if not isinstance(config,RoutingConfig):raise ContractError('benchmark needs typed routing config')
-    config=RoutingConfig.from_dict(config.to_dict())
+    config=RoutingConfig.from_dict(_portable(config))
     cases=tuple(sorted((_decode_dataclass(BenchmarkCase,_portable(c)) for c in cases),key=lambda c:c.id))
     if len({c.id for c in cases})!=len(cases):raise ContractError('duplicate benchmark case identities')
     first=cases[0].request

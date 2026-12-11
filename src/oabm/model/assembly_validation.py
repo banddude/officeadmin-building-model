@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import fields, is_dataclass
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -22,22 +23,38 @@ from .common import Box3D, ContractError, Point3, Quaternion, Vector3, _distance
 from .entities import Ceiling, Opening, Slab, Wall
 
 
+@lru_cache(maxsize=256)
+def _portable_field_plan(cls: type) -> tuple[tuple[str, bool, bool], ...]:
+    hints = get_type_hints(cls)
+    is_resolved_param = cls.__name__ == "ResolvedParameter"
+    plan: list[tuple[str, bool, bool]] = []
+    for item in fields(cls):
+        hint = hints.get(item.name)
+        origin = get_origin(hint)
+        args = get_args(hint)
+        expected_float = (
+            hint is float
+            or (origin in (types.UnionType,) and float in args and int not in args)
+        )
+        plan.append((item.name, expected_float, is_resolved_param and item.name == "value"))
+    return tuple(plan)
+
+
 def _portable(value: Any, *, numeric_hint: str | None = None) -> Any:
+    value_type = type(value)
+    if value_type is str or value_type is float or value_type is bool or value is None:
+        return value
+    if value_type is int:
+        return float(value) if numeric_hint == "float" else value
     if numeric_hint == "float" and isinstance(value, int) and not isinstance(value, bool):
         value=float(value)
     if is_dataclass(value) and not isinstance(value, type):
-        hints=get_type_hints(type(value))
         output={}
-        for item in fields(value):
-            child=getattr(value,item.name)
-            hint=hints.get(item.name)
-            origin=get_origin(hint)
-            args=get_args(hint)
-            expected_float=(hint is float or
-                            (origin in (types.UnionType,) and float in args and int not in args))
-            if type(value).__name__=="ResolvedParameter" and item.name=="value":
+        for name, expected_float, is_rp_value in _portable_field_plan(type(value)):
+            child=getattr(value, name)
+            if is_rp_value:
                 expected_float=value.value_kind in {"length","angle"}
-            output[item.name]=_portable(child,numeric_hint="float" if expected_float else None)
+            output[name]=_portable(child,numeric_hint="float" if expected_float else None)
         return output
     if isinstance(value, tuple):
         return [_portable(item) for item in value]

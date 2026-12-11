@@ -993,9 +993,24 @@ def _polyline_length(route: Route | PhysicalRoute) -> float:
 
 def _merge_provenance(*groups: Iterable[Provenance]) -> tuple[Provenance, ...]:
     unique: dict[str, Provenance] = {}
+    dumps = json.dumps
     for group in groups:
         for item in group:
-            key = json.dumps(asdict(item), sort_keys=True, separators=(",", ":"), allow_nan=False)
+            if type(item) is Provenance:
+                payload = {
+                    "source_kind": item.source_kind,
+                    "source_id": item.source_id,
+                    "source_element_id": item.source_element_id,
+                    "page": item.page,
+                    "method": item.method,
+                    "confidence": item.confidence,
+                    "derivation": item.derivation,
+                    "scope_paths": item.scope_paths,
+                    "attributes": item.attributes,
+                }
+            else:
+                payload = asdict(item)
+            key = dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
             unique[key] = item
     return tuple(unique[key] for key in sorted(unique))
 

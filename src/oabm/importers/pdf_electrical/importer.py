@@ -2536,8 +2536,8 @@ _LEGEND_TABLE_COLUMN_TOLERANCE_PT = 24.0
 _LEGEND_TABLE_LABEL_COLUMN_TOLERANCE_PT = 48.0
 _LEGEND_TABLE_ROW_GAP_PT = 84.0
 _LEGEND_TABLE_MIN_ROWS = 3
-_LEGEND_MAX_LABEL_CHARS = 48
-_LEGEND_MAX_LABEL_WORDS = 6
+_LEGEND_MAX_LABEL_CHARS = 72
+_LEGEND_MAX_LABEL_WORDS = 12
 _LEGEND_SECTION_HEADING_MAX_CHARS = 80
 _LEGEND_SECTION_HEADING_MAX_WORDS = 8
 _LEGEND_HEADER_ROW_VERTICAL_TOLERANCE_PT = 10.0
@@ -7382,9 +7382,9 @@ def _detect_legend_regions(
     preferred_regions: Sequence[_LegendRegion] = (),
 ) -> tuple[_LegendRegion, ...]:
     endpoints = _VectorEndpointGrid(vectors) if rows else None
-    regions_by_page: dict[int, _LegendRegion] = {
-        region.page: region for region in preferred_regions
-    }
+    regions_by_page: dict[int, list[_LegendRegion]] = {}
+    for region in preferred_regions:
+        regions_by_page.setdefault(region.page, []).append(region)
     rows_by_page: dict[int, list[_LegendRow]] = {}
     for row in rows:
         rows_by_page.setdefault(row.cluster.page, []).append(row)
@@ -7420,21 +7420,39 @@ def _detect_legend_regions(
                 )
             )
         if candidates:
-            regions_by_page[page] = _join_framed_legend_columns(
-                max(
-                    candidates,
-                    key=lambda region: (
-                        len(region.rows),
-                        sum(row.classification is not None for row in region.rows),
-                        (region.heading.font_size_pt or 0.0) if region.heading else 0.0,
-                        region.heading.element_id if region.heading else "",
-                    ),
+            ranked_candidates = sorted(
+                candidates,
+                key=lambda region: (
+                    len(region.rows),
+                    sum(row.classification is not None for row in region.rows),
+                    (region.heading.font_size_pt or 0.0) if region.heading else 0.0,
+                    region.heading.element_id if region.heading else "",
                 ),
-                page_groups,
-                texts,
-                vectors,
-                endpoints=endpoints,
+                reverse=True,
             )
+            claimed_keys: set[str] = set()
+            page_regions: list[_LegendRegion] = []
+            for candidate in ranked_candidates:
+                candidate_keys = {row.cluster.geometry_key for row in candidate.rows}
+                if candidate_keys & claimed_keys:
+                    continue
+                joined = _join_framed_legend_columns(
+                    candidate,
+                    page_groups,
+                    texts,
+                    vectors,
+                    endpoints=endpoints,
+                )
+                joined_keys = {
+                    row.cluster.geometry_key
+                    for row in (*joined.rows, *joined.dropped_rows)
+                }
+                if joined_keys & claimed_keys:
+                    continue
+                claimed_keys.update(joined_keys)
+                page_regions.append(joined)
+            if page_regions:
+                regions_by_page[page] = page_regions
 
     signature_counts: dict[tuple[int, str], int] = {}
     for cluster in clusters:
@@ -7479,13 +7497,15 @@ def _detect_legend_regions(
                 -min(row.cluster.center_pt[0] for row in candidate),
             ),
         )
-        regions_by_page[page] = _LegendRegion(
-            page=page,
-            method="dense-table-cluster",
-            rows=group,
-            heading=None,
-            confidence=0.86,
-        )
+        regions_by_page[page] = [
+            _LegendRegion(
+                page=page,
+                method="dense-table-cluster",
+                rows=group,
+                heading=None,
+                confidence=0.86,
+            )
+        ]
 
     # A separate legend sheet may legitimately be titled something broad such
     # as "GENERAL NOTES AND LEGEND". That title is intentionally rejected by
@@ -7524,17 +7544,23 @@ def _detect_legend_regions(
                 )
             )
         if candidates:
-            regions_by_page[page] = max(
-                candidates,
-                key=lambda region: (
-                    len(region.rows),
-                    sum(row.classification is not None for row in region.rows),
-                    _legend_group_density(region.rows),
-                    region.heading.element_id if region.heading else "",
-                ),
-            )
+            regions_by_page[page] = [
+                max(
+                    candidates,
+                    key=lambda region: (
+                        len(region.rows),
+                        sum(row.classification is not None for row in region.rows),
+                        _legend_group_density(region.rows),
+                        region.heading.element_id if region.heading else "",
+                    ),
+                )
+            ]
 
-    return tuple(regions_by_page[page] for page in sorted(regions_by_page))
+    return tuple(
+        region
+        for page in sorted(regions_by_page)
+        for region in regions_by_page[page]
+    )
 
 def _legend_page_aliases(
     regions: Sequence[_LegendRegion],
@@ -7545,12 +7571,11 @@ def _legend_page_aliases(
     aliases: dict[int, set[str]] = {
         page: set() for page in (*legend_pages, *(region.page for region in regions))
     }
-    regions_by_page = {region.page: region for region in regions}
-    for page, region in regions_by_page.items():
+    for region in regions:
         if region.heading is not None:
             heading_alias = _normalize_legend_alias(region.heading.text)
             if heading_alias not in _LEGEND_TITLE_WORDS:
-                aliases[page].add(heading_alias)
+                aliases[region.page].add(heading_alias)
     for observation in texts:
         if observation.page not in aliases:
             continue

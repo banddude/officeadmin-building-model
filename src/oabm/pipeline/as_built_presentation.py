@@ -170,6 +170,27 @@ def _layout(model, view, scale):
         max([view.bounds.max_x]+[b[2]+gap for b,_ in boxes]),
         max([view.bounds.max_y]+[b[3]+gap for b,_ in boxes]))
 
+    boxes_by_occupant={}
+    for box in model.electrical_boxes:
+        for occ in box.occupant_ids:
+            boxes_by_occupant.setdefault(occ,[]).append(box.id)
+    symbols_by_source={}
+    arcs_by_source={}
+    for prim in geometry:
+        if prim.kind=='symbol':
+            for sid in prim.source_ids:
+                symbols_by_source.setdefault(sid,[]).append(prim)
+        elif prim.kind=='quarter_arc':
+            for sid in prim.source_ids:
+                arcs_by_source.setdefault(sid,[]).append(prim)
+    lines_by_source={}
+    for a,b,ids in segments:
+        for sid in ids:
+            lines_by_source.setdefault(sid,[]).append((a,b))
+    first_original_by_source={}
+    for prim in originals:
+        for sid in prim.source_ids:
+            first_original_by_source.setdefault(sid,prim)
     placed,occupied,unplaced=[],[],[]
     for entry in entries:
         identity,tag=entry['owner_id'],entry['tag']
@@ -178,11 +199,11 @@ def _layout(model, view, scale):
         if getattr(owner,'host_id',None):
             linked.add(owner.host_id)
         linked.update(getattr(owner,'occupant_ids',()))
-        linked.update(box.id for box in model.electrical_boxes if identity in box.occupant_ids)
-        symbols=[p for p in geometry if p.kind=='symbol' and identity in p.source_ids]
-        lines=[(a,b) for a,b,ids in segments if identity in ids]
-        arcs=[p for p in geometry if p.kind=='quarter_arc' and identity in p.source_ids]
-        label=next((p for p in originals if identity in p.source_ids),None)
+        linked.update(boxes_by_occupant.get(identity,()))
+        symbols=symbols_by_source.get(identity,())
+        lines=lines_by_source.get(identity,())
+        arcs=arcs_by_source.get(identity,())
+        label=first_original_by_source.get(identity)
         if symbols:
             origin=symbols[0].points[0]
         elif lines:

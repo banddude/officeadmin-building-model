@@ -212,8 +212,9 @@ def _apply_admitted(parent, design_sha, request):
                 rows[pos] = new
     _check_device_moves(before, after, touched, changed_fields)
     _check_affected_supports(before, after, touched)
+    after_routes = _index(after, "routes")
     for identity, old in _index(before, "routes").items():
-        new = _index(after, "routes").get(identity)
+        new = after_routes.get(identity)
         if new is not None and old.get("centerline") != new.get("centerline"):
             for fitting in before.get("route_fittings", []):
                 if fitting["route_id"] == identity:

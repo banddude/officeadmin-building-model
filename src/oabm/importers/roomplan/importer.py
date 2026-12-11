@@ -622,6 +622,7 @@ def import_captured_room(
             )
         )
 
+    walls_by_id = {wall.id: wall for wall in walls}
     openings: list[Opening] = []
     for collection, opening_type in (
         ("doors", "door"),
@@ -667,7 +668,7 @@ def import_captured_room(
                     f"{opening_type} {source_element_id} has no resolvable host wall"
                 )
 
-            host_wall = next(wall for wall in walls if wall.id == host_id)
+            host_wall = walls_by_id[host_id]
             width = abs(dimensions[0])
             height = abs(dimensions[1])
             if width <= _EPS or height <= _EPS:

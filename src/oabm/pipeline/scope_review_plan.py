@@ -52,8 +52,9 @@ def generate_scope_review_plan(model, config, *, policy: ScopePolicy, ledger: Sc
         'policy_fingerprint': ledger.policy_fingerprint,
         'classes': [asdict(g) for g in ledger.groups], 'views': [],
         'limits': 'Devices/equipment only; no circuit/raceway scope, safe-off, pricing, topology or permit readiness. Relocation origin/destination geometry unavailable.'}
+    views_by_id = {v['id']: v for v in document['drawing_set']['views']}
     for plan in sorted(config.plans, key=lambda p: p.id):
-        view = next(v for v in document['drawing_set']['views'] if v['id'] == plan.id)
+        view = views_by_id[plan.id]
         svg, coverage = scope_plan_svg(payloads['review_plan:' + plan.id], view,
             plan=plan, pixels_per_model_unit=config.pixels_per_model_unit,
             objects=objects, ledger=ledger)

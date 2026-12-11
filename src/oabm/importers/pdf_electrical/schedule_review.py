@@ -190,6 +190,8 @@ def reviewed_schedule_rows(
             if reason:
                 failures[panel] = reason
             row_results = []
+            record_rows_by_circuit = {r["circuit_number"]: r for r in record["rows"]}
+            page_texts = [t for t in document.texts if t.page == review.page]
             for row in sorted(review.rows, key=lambda row: row.circuit_number):
                 row_reason = reason
                 if not row.confirmed:
@@ -197,7 +199,7 @@ def reviewed_schedule_rows(
                 if row_reason is None:
                     y0, y1 = row.row_bounds_pt
                     def cell(column):
-                        return [t for t in document.texts if t.page == review.page
+                        return [t for t in page_texts if True
                                 and column[0] < t.x_pt < column[1] and y0 < t.y_pt < y1]
                     numbers, loads = cell(review.number_column_pt), cell(review.load_column_pt)
                     if (len(numbers) != 1 or numbers[0].element_id != row.number_element_id
@@ -215,7 +217,7 @@ def reviewed_schedule_rows(
                     consumed.update(ids)
                     evidence.setdefault((panel, row.circuit_number), []).append({
                         "review": record, "source_element_ids": sorted(ids),
-                        "source_row": next(r for r in record["rows"] if r["circuit_number"] == row.circuit_number),
+                        "source_row": record_rows_by_circuit[row.circuit_number],
                         "source_cells": {
                             "number": {"source_element_id": numbers[0].element_id, "text": numbers[0].text,
                                        "position_pt": [numbers[0].x_pt, numbers[0].y_pt]},

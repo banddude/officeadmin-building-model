@@ -8086,3 +8086,32 @@ def test_equipment_text_rules_reject_prose_and_ratings(prose):
 def test_equipment_text_rules_accept_real_tags(label, expected):
     from oabm.importers.pdf_electrical.importer import _text_entity_hits
     assert _text_entity_hits(label) == expected
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "HOMERUN TO PANEL",
+        "HOME RUN TO PANELBOARD",
+        "HOMERUNS TO SUBPANEL",
+    ],
+)
+def test_homerun_legend_labels_do_not_classify_as_panelboard(label):
+    from oabm.importers.pdf_electrical.importer import DEFAULT_SYMBOL_RULES
+    matches = [r.canonical_type for r in DEFAULT_SYMBOL_RULES if re.search(r.pattern, label, re.I)]
+    assert "panelboard" not in matches
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "EXIT LIGHT",
+        "EXIT LIGHTS",
+        "WALL EXIT FIXTURE",
+        "EXIT SIGN",
+    ],
+)
+def test_exit_light_legend_labels_classify_as_exit_sign(label):
+    from oabm.importers.pdf_electrical.importer import DEFAULT_SYMBOL_RULES
+    matches = [r.canonical_type for r in DEFAULT_SYMBOL_RULES if re.search(r.pattern, label, re.I)]
+    assert matches == ["exit_sign"]

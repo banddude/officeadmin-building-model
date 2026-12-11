@@ -3,6 +3,19 @@ from __future__ import annotations
 
 import base64
 import copy
+
+def _fast_copy(value):
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is dict:
+        return {k: _fast_copy(v) for k, v in value.items()}
+    if t is list:
+        return [_fast_copy(v) for v in value]
+    if t is tuple:
+        return tuple(_fast_copy(v) for v in value)
+    return copy.deepcopy(value)
+
 import hashlib
 import json
 import math
@@ -224,7 +237,7 @@ def export_source_review_2d(*, project_id: str, title: str, runs: Sequence,
         x0,y0,x1,y1=p['bounds_pt']
         rows.append({'proposal_id':p['proposal_id'],'source_mark_id':p['source_mark_id'],
           'proposal_fingerprint':digest(p),'frame_id':frame.frame_id,'page':p['page'],
-          'source_observation':copy.deepcopy(p),'source_review':a.to_dict() if a else None,
+          'source_observation':_fast_copy(p),'source_review':a.to_dict() if a else None,
           'local_anchor_xy_m':_xy(frame,p['anchor_pt']) if p['anchor_pt'] is not None else None,
           'local_polyline_xy_m':[_xy(frame,point) for point in p['polyline_pt']],
           'local_bounds_polygon_xy_m':[_xy(frame,point) for point in ((x0,y0),(x1,y0),(x1,y1),(x0,y1))],
@@ -241,11 +254,11 @@ def export_source_review_2d(*, project_id: str, title: str, runs: Sequence,
           'zero_role':'declared diagram convention; not physical elevation',
           'physical_elevation_m':None,'canonical_level_id':None,
           'registration_status':'page_local_convention_only','inter_page_registration':None,
-          'rationale':f.rationale,'source_citations':copy.deepcopy(f.source_citations)})
+          'rationale':f.rationale,'source_citations':_fast_copy(f.source_citations)})
         data_images[f.frame_id]='data:image/png;base64,'+base64.b64encode(background_images[bg.id]).decode()
     manifest={'version':VERSION,'project_id':project_id,'title':title,'work_statuses':list(WORK_STATUS),'symbol_review_fingerprint':review.fingerprint,
       'pages':pages,'observations':rows,'pending_splits':sorted(splits,key=lambda v:v['child_id']),
-      'coverage':copy.deepcopy(review.coverage),'duplicate_candidates':review.to_dict()['duplicate_candidates'],
+      'coverage':_fast_copy(review.coverage),'duplicate_candidates':review.to_dict()['duplicate_candidates'],
       'canonical_instances_created':0,'accepted_quantity_claims':False,
       'unknowns':['No physical elevation or mounting/ceiling height is assigned.',
                   'Page-local XY choices do not establish inter-page construction registration.',

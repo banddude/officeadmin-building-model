@@ -79,7 +79,7 @@ def compose_body_regions(parts, *, drawing_bounds_mm, clearance_mm=3.):
                 admitted=[name for name,_ in allocated]
             if len(admitted)!=1:raise ValueError(f'{part.id}: primitive {ordinal} is outside its declared regions; reserve all headers, strokes and footer ink')
             assignments[admitted[0]]+=1
-        try:bindings=json.loads(json.dumps(part.source_bindings,allow_nan=False))
+        try:bindings=_copy_finite_json(part.source_bindings)
         except (TypeError,ValueError) as exc:raise ValueError(part.id+': source bindings must be finite JSON') from exc
         output.append(part.body_svg)
         coverage.append({'part_id':part.id,'regions_mm':dict(allocated),'primitive_counts':assignments,
@@ -87,3 +87,35 @@ def compose_body_regions(parts, *, drawing_bounds_mm, clearance_mm=3.):
     output.append('</g>');body='\n'.join(output)
     _body_group(body,drawing)
     return ComposedBody(body,tuple(coverage))
+
+def _copy_finite_json(value):
+    t = type(value)
+    if t is str or t is int or t is bool or value is None:
+        return value
+    if t is float:
+        if not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return value
+    if t is list or t is tuple:
+        return [_copy_finite_json(item) for item in value]
+    if t is dict:
+        out = {}
+        for k, v in value.items():
+            kt = type(k)
+            if kt is str:
+                key = k
+            elif kt is bool:
+                key = "true" if k else "false"
+            elif kt is int:
+                key = str(k)
+            elif kt is float:
+                if not math.isfinite(k):
+                    raise ValueError("Out of range float values are not JSON compliant")
+                key = repr(k)
+            elif k is None:
+                key = "null"
+            else:
+                raise TypeError(f"keys must be str, int, float, bool or None, not {kt.__name__}")
+            out[key] = _copy_finite_json(v)
+        return out
+    return json.loads(json.dumps(value, allow_nan=False))

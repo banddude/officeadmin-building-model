@@ -1266,4 +1266,14 @@ def validate_precomputed_layout(layout,topology,drawing_bounds_mm):
                 if group.get('kind')=='chain':owner=edges[key]['load_id']
     if len(set(ids))!=len(ids) or len(seen)!=len(set(seen)) or set(seen)!=set(edges) or equipment!=known:
         raise ValueError('precomputed layout duplicates or omits source equipment/connections')
-    return json.loads(json.dumps(layout))
+    return _copy_json_layout(layout)
+
+def _copy_json_layout(value):
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is list or t is tuple:
+        return [_copy_json_layout(item) for item in value]
+    if t is dict:
+        return {k if type(k) is str else str(k): _copy_json_layout(v) for k, v in value.items()}
+    return json.loads(json.dumps(value))

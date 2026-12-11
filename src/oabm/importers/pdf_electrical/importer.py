@@ -399,7 +399,13 @@ class SymbolRule:
 
 
 DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
-    SymbolRule(r"\b(?:PANEL|PANELBOARDS?|PNL)\b", "equipment", "panelboard", 0.98),
+    # Homerun arrow legend rows ("HOMERUN TO PANEL") are wiring notation, not panelboards.
+    SymbolRule(
+        r"^(?!.*\bHOME\s*RUNS?\b).*\b(?:PANEL|PANELBOARDS?|PNL)\b",
+        "equipment",
+        "panelboard",
+        0.98,
+    ),
     SymbolRule(r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\b", "equipment", "switchboard", 0.97),
     SymbolRule(r"\b(?:XFMR|TRANSFORMER)\b", "equipment", "transformer", 0.97),
     SymbolRule(r"\b(?:EVSE|CHARGER)[A-Z0-9]*\b", "device", "evse", 0.98),
@@ -515,10 +521,10 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.94,
     ),
     SymbolRule(r"^(?!.*\b(?:ELECTRICAL|POWER|DATA|TELE|TELEPHONE)\b.*\b(?:JBOX|J-?BOX|JUNCTION\s+BOX)\b).*\b(?:(?:JBOX|J-?BOX|JB)[A-Z0-9]*|JUNCTION\s+BOX)\b", "device", "junction_box", 0.94),
-    SymbolRule(r"\bEXIT\s+(?:SIGNAGE|SIGNS?)\b", "device", "exit_sign", 0.95),
-    # Exit signs (including exit/emergency light combos) classify as exit_sign.
+    SymbolRule(r"\bEXIT\s+(?:SIGNAGE|SIGNS?|LIGHTS?|FIXTURES?)\b", "device", "exit_sign", 0.95),
+    # Exit signs and exit lights (including exit/emergency light combos) classify as exit_sign.
     SymbolRule(
-        r"^(?!.*\bEXIT\s+(?:SIGNAGE|SIGNS?)\b)"
+        r"^(?!.*\bEXIT\s+(?:SIGNAGE|SIGNS?|LIGHTS?|FIXTURES?)\b)"
         r".*\b(?:LUMINAIRES?|LIGHTS?|LTG|FIXTURES?|SCONCES?|FLOODLIGHTS?|DOWNLIGHTS?|TROFFERS?)\b",
         "device",
         "luminaire",

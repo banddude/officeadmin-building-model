@@ -2481,13 +2481,12 @@ def _search(
             return False, ids, 0.0
         return True, (), _edge_base_cost(point, next_point, geometry, options)
 
-    if geometry.allowed_domain is not None:
-        # Direction/bend/required-corridor states revisit the same immutable
-        # geometric edge. Cache only this request's pure geometric result;
-        # never cache across models or suppress freshness checks. Both caches
-        # are bounded and preserve the original directed-edge diagnostics.
-        point_at = lru_cache(maxsize=65536)(point_at)
-        check_edge = lru_cache(maxsize=65536)(check_edge)
+    # Direction/bend/required-corridor states revisit the same immutable
+    # geometric edge. Cache only this request's pure geometric result;
+    # never cache across models or suppress freshness checks. Both caches
+    # are bounded and preserve the original directed-edge diagnostics.
+    point_at = lru_cache(maxsize=65536)(point_at)
+    check_edge = lru_cache(maxsize=65536)(check_edge)
 
     while heap:
         cost, _, _, _, _, _, _, state = heapq.heappop(heap)
@@ -2500,7 +2499,7 @@ def _search(
             frontiers.get((node, prev_code, mask), ()), bends, cost, strict=True
         ):
             continue
-        point = _point_for(node, xs, ys, zs)
+        point = point_at(node)
 
         if node == end_node:
             final_mask = _required_mask(mask, end_anchor, end, geometry.required)
@@ -2528,24 +2527,28 @@ def _search(
                     best_goal_cost = terminal_cost
                     best_goal_state = state
 
+        if prev_code == -2:
+            prior_vector = start_vector
+        elif prev_code == -1:
+            prior_vector = None
+        else:
+            prior_vector = _direction_vector(prev_code)
+
         for next_node, direction_code in _neighbors(node, xs, ys, zs):
-            next_point = point_at(next_node)
             clear, blocked_ids, edge_cost = check_edge(node, next_node)
             if not clear:
                 considered_blockers.update(blocked_ids)
                 continue
-            if prev_code == -2:
-                prior_vector = start_vector
-            elif prev_code == -1:
-                prior_vector = None
-            else:
-                prior_vector = _direction_vector(prev_code)
             next_vector = _direction_vector(direction_code)
             turn = _is_turn(prior_vector, next_vector)
             next_bends = bends + (1 if turn else 0)
             if options.max_bends is not None and next_bends > options.max_bends:
                 continue
-            next_mask = _required_mask(mask, point, next_point, geometry.required)
+            next_mask = (
+                _required_mask(mask, point, point_at(next_node), geometry.required)
+                if geometry.required
+                else mask
+            )
             next_cost = cost + edge_cost
             if turn:
                 next_cost += options.bend_penalty_m
@@ -2722,10 +2725,14 @@ def _point_in_bounds(point: Point3, bounds: _Bounds) -> bool:
 
 
 def _segment_midpoint_in_bounds(a: Point3, b: Point3, bounds: _Bounds) -> bool:
-    return _point_in_bounds(
-        Point3(x=(a.x + b.x) / 2, y=(a.y + b.y) / 2, z=(a.z + b.z) / 2),
-        bounds,
-    )
+    mx = (a.x + b.x) * 0.5
+    if not (bounds.min_x - _EPS <= mx <= bounds.max_x + _EPS):
+        return False
+    my = (a.y + b.y) * 0.5
+    if not (bounds.min_y - _EPS <= my <= bounds.max_y + _EPS):
+        return False
+    mz = (a.z + b.z) * 0.5
+    return bounds.min_z - _EPS <= mz <= bounds.max_z + _EPS
 
 
 def _segment_intersects_bounds(a: Point3, b: Point3, bounds: _Bounds) -> bool:

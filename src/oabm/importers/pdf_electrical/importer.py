@@ -13036,11 +13036,16 @@ def _recognize_legend_shapes(
         re.IGNORECASE,
     )
     single_line_sheet_re = re.compile(
-        r"\b(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE|RISER)\s+(?:DIAGRAM|SCHEMATIC|PLAN|DRAWING)\b",
+        r"^\s*(?:(?:EXISTING|NEW|ELECTRICAL|POWER|MAIN|NORMAL|EMERGENCY)\s+)*"
+        r"(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE|RISER)\s+(?:DIAGRAM|SCHEMATIC|PLAN|DRAWING)"
+        r"(?:\s*\d+)?\s*$",
         re.IGNORECASE,
     )
     single_line_pages: set[int] = {
-        obs.page for obs in texts if single_line_sheet_re.search(obs.text)
+        obs.page
+        for obs in texts
+        if single_line_sheet_re.fullmatch(" ".join(obs.text.split()))
+        and not _LEGEND_REFERENCE_CUE_RE.search(obs.text)
     }
 
     def _remote_entries_for_page(legend_page: int, target_page: int) -> Sequence[_LegendEntry]:

@@ -9341,3 +9341,70 @@ def test_vacancy_and_occupancy_sensor_toggle_or_dimmer_classifies_as_sensor() ->
         "OCCUPANCY TOGGLE", rules, ambiguity_margin=0.08
     )
     assert plain is not None and plain[1] == "switch"
+
+
+def test_concatenated_parallel_homerun_tag_splits_and_resolves_one_to_one(
+    tmp_path: Path,
+) -> None:
+    """Two parallel homeruns sharing one concatenated text span resolve 1-to-1."""
+    model = _circuit_probe_model(
+        tmp_path / "concatenated-parallel-homerun.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP1) Tj ET\n"
+        # Left branch run pointing up-right to arrowhead at x=245, y=450
+        b"BT /F1 8 Tf 1 0 0 1 170 402 Tm (RECEPT1) Tj ET\n"
+        b"175 385 10 10 re S\n"
+        b"180 390 m 245 390 l 245 438 l S\n"
+        b"242.5 438 m 245 450 l S\n"
+        b"247.5 438 m 245 450 l S\n"
+        b"242.5 438 m 247.5 438 l S\n"
+        # Right branch run pointing up-right to arrowhead at x=305, y=450
+        b"BT /F1 8 Tf 1 0 0 1 360 402 Tm (RECEPT2) Tj ET\n"
+        b"365 385 10 10 re S\n"
+        b"370 390 m 305 390 l 305 438 l S\n"
+        b"302.5 438 m 305 450 l S\n"
+        b"307.5 438 m 305 450 l S\n"
+        b"302.5 438 m 307.5 438 l S\n"
+        # Single merged text observation spanning both arrowheads
+        b"BT /F1 10 Tf 1 0 0 1 275 456 Tm (LP1- 2LP1- 3) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (2 RECEPTACLE LOAD) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 495 Tm (3 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:concatenated-parallel-homerun",
+    )
+
+    assert sorted(circuit.circuit_number for circuit in model.circuits) == ["2", "3"]
+
+
+def test_concatenated_homerun_tag_cardinality_mismatch_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """A 2-tag concatenated span near 3 disconnected runs must stay unresolved."""
+    model = _circuit_probe_model(
+        tmp_path / "concatenated-homerun-mismatch.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 402 Tm (RECEPT1) Tj ET\n"
+        b"175 385 10 10 re S\n"
+        b"180 390 m 245 390 l 245 438 l S\n"
+        b"242.5 438 m 245 450 l S\n"
+        b"247.5 438 m 245 450 l S\n"
+        b"242.5 438 m 247.5 438 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 265 342 Tm (RECEPT2) Tj ET\n"
+        b"270 325 10 10 re S\n"
+        b"275 330 m 275 438 l S\n"
+        b"272.5 438 m 275 450 l S\n"
+        b"277.5 438 m 275 450 l S\n"
+        b"272.5 438 m 277.5 438 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 360 402 Tm (RECEPT3) Tj ET\n"
+        b"365 385 10 10 re S\n"
+        b"370 390 m 305 390 l 305 438 l S\n"
+        b"302.5 438 m 305 450 l S\n"
+        b"307.5 438 m 305 450 l S\n"
+        b"302.5 438 m 307.5 438 l S\n"
+        b"BT /F1 10 Tf 1 0 0 1 275 456 Tm (LP1- 2LP1- 3) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (2 RECEPTACLE LOAD) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 495 Tm (3 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:concatenated-homerun-mismatch",
+    )
+
+    assert model.circuits == ()

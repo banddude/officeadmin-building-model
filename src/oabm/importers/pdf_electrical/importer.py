@@ -1895,8 +1895,15 @@ _PANEL_RE = re.compile(r"\b(?:PANEL|PNL)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag
 # materialize a panelboard from text. Circuit callouts are handled below.
 _PANEL_EQUIPMENT_RE = re.compile(
     r"\s*(?:\([A-Z]{1,4}\)\s*|(?:EXISTING|NEW|FUTURE|RELOCATED)\s+)?"
-    r"(?:PANEL|PNL)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?"
-    r"(?:\s+\d+(?:/\d+)?\s*V)?(?:\s+[123]\s*PH)?(?:\s+\d+\s*A)?\s*",
+    r"(?:PANEL|PNL)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?"
+    r"(?:\s+\d+Y?(?:/\d+)?\s*V)?(?:\s+[123]\s*PH)?(?:\s+\d+\s*A)?"
+    r"(?:\s*\([^)]*\))?\s*",
+    re.IGNORECASE,
+)
+_PANEL_COLON_RATING_RE = re.compile(
+    r"\s*(?:\([A-Z]{1,4}\)\s*|(?:EXISTING|NEW|FUTURE|RELOCATED)\s+)?"
+    r"(?:PANEL|PNL)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?\s*:\s*"
+    r"(?P<ratings>.+?)\s*$",
     re.IGNORECASE,
 )
 _PANEL_PROSE_TAGS = frozenset({
@@ -2038,6 +2045,22 @@ _TWO_SIDED_SCHEDULE_ROW_RE = re.compile(
 _TWO_SIDED_HEADER_MAX_DX_PT = 120.0
 _TWO_SIDED_HEADER_MAX_DY_PT = 260.0
 _TWO_SIDED_ROW_MAX_DX_PT = 25.0
+_SINGLE_SIDED_CKT_HEADER_RE = re.compile(
+    r"^\s*(?:CKTS?\.?|CIRCUITS?(?:\s*(?:NO\.?|#))?|CKT\s*#)\s*$",
+    re.IGNORECASE,
+)
+_SINGLE_SIDED_DESC_HEADER_RE = re.compile(
+    r"^\s*(?:(?:LOAD|CIRCUIT)\s+DESCRIPTION|LOAD|DESCRIPTION|SERVES)\s*$",
+    re.IGNORECASE,
+)
+_SINGLE_SIDED_ELECTRICAL_HEADER_RE = re.compile(
+    r"^\s*(?:POLES?|BKR|BREAKER|TRIP|AMPS?|WIRE(?:\s*/\s*CONDUIT)?|CONDUIT|"
+    r"(?:PH(?:ASE)?\s*[ABC]|LOAD)\s*(?:\((?:K?VA|W|WATTS?)\))?|"
+    r"K?VA|WATTS?)\s*$",
+    re.IGNORECASE,
+)
+_SCHEDULE_CIRCUIT_RANGE_RE = re.compile(r"^\s*(?P<start>\d+)\s*[-–—]\s*(?P<end>\d+)\s*$")
+_SCHEDULE_CIRCUIT_LIST_RE = re.compile(r"^\s*\d+(?:\s*,\s*\d+)+\s*$")
 _POLES_RE = re.compile(r"\b(?P<poles>[1234])\s*P\b", re.IGNORECASE)
 _PHASE_RE = re.compile(r"\b(?P<phase>[123])\s*PH\b", re.IGNORECASE)
 _VOLTAGE_RE = re.compile(
@@ -2445,15 +2468,32 @@ def _panel_schedule_circuits(
                 candidate_tables.append((top - bottom, tuple(parsed_rows)))
 
         if not candidate_tables:
+            same_page_other_headings = [
+                h for h, _tag in headings if h.page == heading.page and h.element_id != heading.element_id
+            ]
             two_sided = _two_sided_panel_schedule_rows(
                 heading,
                 page_texts,
-                same_page_headings=[h for h, _tag in headings if h.page == heading.page and h.element_id != heading.element_id],
+                same_page_headings=same_page_other_headings,
             )
             if two_sided is not None:
                 header_obs, row_circuits = two_sided
                 confirmed.add(panel_tag)
                 consumed_ids.add(header_obs.element_id)
+                for row_obs, circuit in row_circuits:
+                    schedules[panel_tag].add(circuit)
+                    consumed_ids.add(row_obs.element_id)
+                continue
+            single_sided = _columnar_single_sided_panel_schedule_rows(
+                heading,
+                page_texts,
+                same_page_headings=same_page_other_headings,
+            )
+            if single_sided is not None:
+                header_ids, row_circuits, row_ids = single_sided
+                confirmed.add(panel_tag)
+                consumed_ids.update(header_ids)
+                consumed_ids.update(row_ids)
                 for row_obs, circuit in row_circuits:
                     schedules[panel_tag].add(circuit)
                     consumed_ids.add(row_obs.element_id)
@@ -2529,6 +2569,134 @@ def _two_sided_panel_schedule_rows(
     if pair_count < 2:
         return None
     return header, tuple(parsed)
+
+
+def _parse_panel_schedule_circuit_numbers(text: str) -> tuple[int, ...] | None:
+    """Parse a single circuit number, comma-separated multi-pole list, or range."""
+    single = _PANEL_SCHEDULE_NUMBER_RE.fullmatch(text)
+    if single is not None:
+        num = int(single.group("circuit"))
+        return (num,) if 1 <= num <= 84 else None
+    if _SCHEDULE_CIRCUIT_LIST_RE.fullmatch(text):
+        nums = [int(part.strip()) for part in text.split(",")]
+        if (
+            2 <= len(nums) <= 6
+            and len(set(nums)) == len(nums)
+            and all(1 <= num <= 84 for num in nums)
+        ):
+            return tuple(nums)
+        return None
+    span = _SCHEDULE_CIRCUIT_RANGE_RE.fullmatch(text)
+    if span is not None:
+        start = int(span.group("start"))
+        end = int(span.group("end"))
+        if 1 <= start < end <= 84 and (end - start) <= 42:
+            return tuple(range(start, end + 1))
+    return None
+
+
+def _columnar_single_sided_panel_schedule_rows(
+    heading: PdfTextObservation,
+    page_texts: Sequence[PdfTextObservation],
+    *,
+    same_page_headings: Sequence[PdfTextObservation],
+) -> tuple[set[str], tuple[tuple[PdfTextObservation, int], ...], set[str]] | None:
+    """Parse a multi-column single-sided panel schedule table below ``heading``.
+
+    Requires separate horizontally aligned column headers for circuit numbers,
+    load description, and at least one electrical schedule attribute (such as
+    poles, breaker, wire/conduit, or phase load) so plain two-column notes
+    tables remain fail-closed.
+    """
+    lower_y_bound = float("-inf")
+    for other in same_page_headings:
+        if (
+            abs(other.x_pt - heading.x_pt) <= _TWO_SIDED_HEADER_MAX_DX_PT
+            and other.y_pt < heading.y_pt
+            and other.y_pt > lower_y_bound
+        ):
+            lower_y_bound = other.y_pt
+
+    ckt_headers = sorted(
+        (
+            item
+            for item in page_texts
+            if lower_y_bound < item.y_pt < heading.y_pt
+            and heading.y_pt - item.y_pt <= _TWO_SIDED_HEADER_MAX_DY_PT
+            and abs(item.x_pt - heading.x_pt) <= _TWO_SIDED_HEADER_MAX_DX_PT
+            and _SINGLE_SIDED_CKT_HEADER_RE.fullmatch(item.text) is not None
+        ),
+        key=lambda item: -item.y_pt,
+    )
+    for ckt_hdr in ckt_headers:
+        header_row = [
+            item
+            for item in page_texts
+            if abs(item.y_pt - ckt_hdr.y_pt) <= 4.0
+        ]
+        # Exclude two-sided schedules that place a second CKT header on the same row.
+        if sum(1 for item in header_row if _SINGLE_SIDED_CKT_HEADER_RE.fullmatch(item.text)) != 1:
+            continue
+        desc_headers = [
+            item
+            for item in header_row
+            if item.x_pt > ckt_hdr.x_pt
+            and _SINGLE_SIDED_DESC_HEADER_RE.fullmatch(item.text) is not None
+        ]
+        elec_headers = [
+            item
+            for item in header_row
+            if item.x_pt > ckt_hdr.x_pt
+            and _SINGLE_SIDED_ELECTRICAL_HEADER_RE.fullmatch(item.text) is not None
+        ]
+        if len(desc_headers) != 1 or not elec_headers:
+            continue
+        desc_hdr = desc_headers[0]
+        elec_xs = [item.x_pt for item in elec_headers]
+
+        ckt_cells = sorted(
+            (
+                item
+                for item in page_texts
+                if lower_y_bound < item.y_pt < ckt_hdr.y_pt - 4.0
+                and abs(item.x_pt - ckt_hdr.x_pt) <= 18.0
+            ),
+            key=lambda item: -item.y_pt,
+        )
+        parsed: list[tuple[PdfTextObservation, int]] = []
+        row_ids: set[str] = set()
+        prev_y = ckt_hdr.y_pt
+        for cell in ckt_cells:
+            if prev_y - cell.y_pt > 60.0:
+                break
+            nums = _parse_panel_schedule_circuit_numbers(cell.text)
+            if nums is None:
+                break
+            peers = [
+                item
+                for item in page_texts
+                if item.element_id != cell.element_id
+                and abs(item.y_pt - cell.y_pt) <= 4.0
+            ]
+            has_desc = any(
+                abs(item.x_pt - desc_hdr.x_pt) <= 30.0 and item.text.strip()
+                for item in peers
+            )
+            has_elec = any(
+                any(abs(item.x_pt - ex) <= 30.0 for ex in elec_xs) and item.text.strip()
+                for item in peers
+            )
+            if not (has_desc and has_elec):
+                break
+            for num in nums:
+                parsed.append((cell, num))
+            row_ids.add(cell.element_id)
+            prev_y = cell.y_pt
+
+        if len({num for _obs, num in parsed}) >= 2:
+            header_ids = {item.element_id for item in header_row}
+            return header_ids, tuple(parsed), row_ids
+    return None
 
 
 def _detect_segmented_homerun_arrowheads(
@@ -2940,13 +3108,31 @@ def _text_entity_hits(text: str) -> list[tuple[str, str, str, float]]:
     panel = _PANEL_EQUIPMENT_RE.fullmatch(text)
     if panel:
         tag = _normalize_tag(panel.group("tag"))
-        has_rating = bool(text[panel.end("tag"):].strip())
-        if tag not in _PANEL_PROSE_TAGS and (
-            tag in _PANEL_BARE_TAGS
+        quoted = bool(panel.group("quote"))
+        has_rating = bool(_EQUIPMENT_RATING_TOKEN_RE.search(text[panel.end("tag"):]))
+        is_bare_rating = bool(
+            not quoted
+            and re.fullmatch(r"\d+(?:[.,]\d+)?(?:A|AMP|AMPS|V|VA|KVA|KW|PH)?", tag)
+        )
+        if not is_bare_rating and tag not in _PANEL_PROSE_TAGS and (
+            quoted
+            or tag in _PANEL_BARE_TAGS
             or _PANEL_NUMBERED_TAG_RE.fullmatch(tag)
             or (has_rating and _SHORT_ALPHA_TAG_RE.fullmatch(tag))
         ):
             hits.append(("equipment", "panelboard", tag, 0.97))
+    else:
+        panel_colon = _PANEL_COLON_RATING_RE.match(text)
+        if panel_colon and _EQUIPMENT_RATING_TOKEN_RE.match(panel_colon.group("ratings")):
+            tag = _normalize_tag(panel_colon.group("tag"))
+            quoted = bool(panel_colon.group("quote"))
+            if tag not in _PANEL_PROSE_TAGS and (
+                quoted
+                or tag in _PANEL_BARE_TAGS
+                or _PANEL_NUMBERED_TAG_RE.fullmatch(tag)
+                or _SHORT_ALPHA_TAG_RE.fullmatch(tag)
+            ):
+                hits.append(("equipment", "panelboard", tag, 0.97))
     for pattern, canonical_type in _EQUIPMENT_TEXT_RULES:
         for match in pattern.finditer(text):
             tag = _normalize_tag(match.group("tag"))

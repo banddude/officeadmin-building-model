@@ -4690,7 +4690,7 @@ def _label_excluded_source_context(
 # Lighting is intentionally a separate recognition path from power-device
 # legends. A fixture's readable type tag is the semantic evidence; geometry
 # only confirms that the tag is attached to a fixture instance.
-_LIGHTING_TAG_RE = re.compile(r"^[A-Z]{1,2}(?:-?\d{1,2})?$", re.IGNORECASE)
+_LIGHTING_TAG_RE = re.compile(r"^[A-Z]{1,2}(?:-?\d{1,2}(?:[A-Z]|-[A-Z]{1,2})?)?$", re.IGNORECASE)
 # The tag narrows the candidates to one fixture type, so the power-device
 # margin rule reduces to its match minimum. The absolute floor only marks
 # where a shape is certainly not the prototype; it never confirms one.
@@ -4749,8 +4749,13 @@ _LIGHTING_SCHEDULE_HEADER_ALIASES: Mapping[str, str] = {
     "FIXTURE TYPE": "tag",
     "PRODUCT CODE": "tag",
     "CODE": "tag",
+    "NAME SYMBOL": "tag",
+    "NAME AND SYMBOL": "tag",
+    "SYMBOL": "tag",
     "DESCRIPTION": "description",
     "DESC": "description",
+    "FIXTURE": "description",
+    "FIXTURE DESCRIPTION": "description",
     "LAMP": "lamp",
     "LAMPS": "lamp",
     "WATTS": "wattage",
@@ -4758,6 +4763,7 @@ _LIGHTING_SCHEDULE_HEADER_ALIASES: Mapping[str, str] = {
     "W": "wattage",
     "MOUNTING": "mounting",
     "MOUNT": "mounting",
+    "INSTALL": "mounting",
     "MANUFACTURER": "manufacturer",
     "MFR": "manufacturer",
     "MODEL": "model",
@@ -9899,7 +9905,13 @@ def _lighting_legend_vertical_span_pt(
 
 def _lighting_schedule_header_key(value: str) -> str | None:
     normalized = _normalize_legend_alias(value)
-    return _LIGHTING_SCHEDULE_HEADER_ALIASES.get(normalized)
+    direct = _LIGHTING_SCHEDULE_HEADER_ALIASES.get(normalized)
+    if direct is not None:
+        return direct
+    words = normalized.split()
+    if words and words[-1] in {"NOTES", "REMARKS"} and len(words) <= 4:
+        return "notes"
+    return None
 
 
 def _lighting_rows_from_ruled_tables(
@@ -9962,9 +9974,30 @@ def _lighting_rows_from_ruled_tables(
         return parsed, metadata, unresolved
     header_index, keys = header_candidates[0]
     known = [key for key in keys if key is not None]
-    if len(known) != len(set(known)):
-        reject("lighting_schedule_header_conflict")
-        return parsed, metadata, unresolved
+    header_bands: list[tuple[int, int, list[str | None]]] = []
+    if len(known) == len(set(known)):
+        header_bands = [(0, len(keys), list(keys))]
+    else:
+        for band_count in range(2, len(keys) // 2 + 1):
+            if len(keys) % band_count != 0:
+                continue
+            stride = len(keys) // band_count
+            band = list(keys[:stride])
+            band_known = [key for key in band if key is not None]
+            if (
+                "tag" in band
+                and "description" in band
+                and len(band_known) == len(set(band_known))
+                and all(list(keys[b * stride:(b + 1) * stride]) == band for b in range(1, band_count))
+            ):
+                header_bands = [
+                    (b * stride, (b + 1) * stride, band)
+                    for b in range(band_count)
+                ]
+                break
+        if not header_bands:
+            reject("lighting_schedule_header_conflict")
+            return parsed, metadata, unresolved
 
     def bound_cell(cell: Mapping[str, Any]) -> bool:
         value = " ".join(str(cell.get("text", "")).split())
@@ -10004,34 +10037,74 @@ def _lighting_rows_from_ruled_tables(
     if any(cell is None or not bound_cell(cell) for cell in header_cells):
         reject("lighting_schedule_cell_source_unresolved", header_index)
         return parsed, metadata, unresolved
+    def _extract_tag_cell(tag_cell: Mapping[str, Any] | None, raw_tag: str) -> str | None:
+        direct = _normalize_lighting_tag(raw_tag)
+        if direct is not None:
+            return direct
+        if tag_cell is None:
+            return None
+        # Strip trailing parenthetical note such as "F2-EM (IN SLOT)".
+        paren_idx = raw_tag.find("(")
+        if paren_idx > 0 and raw_tag.endswith(")"):
+            before_paren = _normalize_lighting_tag(raw_tag[:paren_idx].strip())
+            if before_paren is not None:
+                return before_paren
+        raw_lines = tag_cell.get("text_lines")
+        if isinstance(raw_lines, (list, tuple)) and len(raw_lines) >= 2:
+            first_line = " ".join(str(raw_lines[0]).split())
+            first_tag = _normalize_lighting_tag(first_line)
+            if first_tag is not None:
+                # Only accept multi-line tag + subtitle (e.g. "D5" / "WALL") when
+                # trailing lines are non-tag qualifiers rather than a second tag.
+                other_lines = [" ".join(str(line).split()) for line in raw_lines[1:]]
+                if all(
+                    _normalize_lighting_tag(line) is None
+                    or line.upper() in {"WALL", "CEILING", "SURFACE", "RECESSED", "PENDANT", "SUSPENDED", "FLOOR", "POLE"}
+                    for line in other_lines
+                    if line
+                ):
+                    return first_tag
+        return None
+
     for row_index in range(header_index + 1, len(rows)):
         cells = rows[row_index]
         if not any(cell and str(cell.get("text", "")).strip() for cell in cells):
             continue
-        if len(cells) != len(keys) or any(cell is None for cell in cells):
+        if len(cells) != len(keys):
             reject("lighting_schedule_merged_body_cell", row_index)
             continue
-        if any(not bound_cell(cell) for cell in cells):
-            reject("lighting_schedule_cell_source_unresolved", row_index)
-            continue
-        fields = {key: " ".join(str(cell.get("text", "")).split())
-                  for key, cell in zip(keys, cells)
-                  if key is not None and str(cell.get("text", "")).strip()}
-        tag = _normalize_lighting_tag(fields.get("tag", ""))
-        if tag is None or not fields.get("description"):
-            reject("lighting_schedule_row_not_confirmed", row_index)
-            continue
-        fields["tag"] = tag
-        source_ids = tuple(sorted({source_id for cell in cells
-                                   for source_id in cell.get("source_element_ids", ())}))
-        evidence = tuple({**dict(cell), "field": key}
-                         for key, cell in zip(keys, cells) if key is not None)
-        parsed.append(_LightingScheduleRow(
-            page=heading.page, tag=tag, fields=dict(sorted(fields.items())),
-            source_element_ids=source_ids,
-            source_texts=tuple(native[source_id].text for source_id in source_ids),
-            cell_evidence=evidence,
-        ))
+        for band_start, band_end, band_keys in header_bands:
+            band_cells = cells[band_start:band_end]
+            if not any(cell and str(cell.get("text", "")).strip() for cell in band_cells):
+                continue
+            if any(cell is None for cell in band_cells):
+                reject("lighting_schedule_merged_body_cell", row_index)
+                continue
+            if any(not bound_cell(cell) for cell in band_cells):
+                reject("lighting_schedule_cell_source_unresolved", row_index)
+                continue
+            fields = {key: " ".join(str(cell.get("text", "")).split())
+                      for key, cell in zip(band_keys, band_cells)
+                      if key is not None and str(cell.get("text", "")).strip()}
+            tag_cell = next(
+                (cell for key, cell in zip(band_keys, band_cells) if key == "tag"),
+                None,
+            )
+            tag = _extract_tag_cell(tag_cell, fields.get("tag", ""))
+            if tag is None or not fields.get("description"):
+                reject("lighting_schedule_row_not_confirmed", row_index)
+                continue
+            fields["tag"] = tag
+            source_ids = tuple(sorted({source_id for cell in band_cells
+                                       for source_id in cell.get("source_element_ids", ())}))
+            evidence = tuple({**dict(cell), "field": key}
+                             for key, cell in zip(band_keys, band_cells) if key is not None)
+            parsed.append(_LightingScheduleRow(
+                page=heading.page, tag=tag, fields=dict(sorted(fields.items())),
+                source_element_ids=source_ids,
+                source_texts=tuple(native[source_id].text for source_id in source_ids),
+                cell_evidence=evidence,
+            ))
     metadata.append({
         "page": heading.page, "method": "lighting-fixture-schedule-ruled-cells",
         "heading_element_id": heading.element_id, "heading_text": heading.text,

@@ -9179,3 +9179,82 @@ def test_parallel_homerun_symmetric_tie_fails_closed(
     )
 
     assert model.circuits == ()
+
+
+def test_quoted_panel_labels_with_suffix_and_colon_rating_header() -> None:
+    from oabm.importers.pdf_electrical.importer import _text_entity_hits
+
+    assert _text_entity_hits("(N) PANEL 'SB' (AT NORTH WALL)") == [
+        ("equipment", "panelboard", "SB", 0.97),
+    ]
+    assert _text_entity_hits("Panel SB: 100A, 480Y/277V, 3-Phase, 4-Wire, NEMA 3R") == [
+        ("equipment", "panelboard", "SB", 0.97),
+    ]
+    # Colon prose without leading electrical ratings must stay rejected.
+    assert _text_entity_hits("Panel SB: see electrical general notes") == []
+
+
+def test_columnar_single_sided_panel_schedule_confirms_multipole_and_ranges() -> None:
+    from oabm.importers.pdf_electrical.importer import _panel_schedule_circuits
+
+    texts = (
+        PdfTextObservation("h1", 1, "NEW PANEL 'SB' SCHEDULE & LOAD CALC", 44.0, 740.0, 12.0),
+        PdfTextObservation("c0", 1, "CKT", 49.0, 672.0, 8.0),
+        PdfTextObservation("c1", 1, "LOAD DESCRIPTION", 95.0, 672.0, 8.0),
+        PdfTextObservation("c2", 1, "POLES", 345.0, 672.0, 8.0),
+        PdfTextObservation("c3", 1, "BKR", 393.0, 672.0, 8.0),
+        PdfTextObservation("c4", 1, "PH A (kVA)", 618.0, 672.0, 8.0),
+        PdfTextObservation("r1_ckt", 1, "1,3,5", 49.0, 649.0, 8.0),
+        PdfTextObservation("r1_desc", 1, "Fan Unit F-1 (5 HP, 480V 3PH)", 95.0, 649.0, 8.0),
+        PdfTextObservation("r1_p", 1, "3P", 345.0, 649.0, 8.0),
+        PdfTextObservation("r1_b", 1, "20A", 393.0, 649.0, 8.0),
+        PdfTextObservation("r1_va", 1, "2.10", 618.0, 649.0, 8.0),
+        PdfTextObservation("r2_ckt", 1, "2,4,6", 49.0, 625.0, 8.0),
+        PdfTextObservation("r2_desc", 1, "Fan Unit F-2 (5 HP, 480V 3PH)", 95.0, 625.0, 8.0),
+        PdfTextObservation("r2_p", 1, "3P", 345.0, 625.0, 8.0),
+        PdfTextObservation("r2_b", 1, "20A", 393.0, 625.0, 8.0),
+        PdfTextObservation("r2_va", 1, "2.10", 618.0, 625.0, 8.0),
+        PdfTextObservation("r3_ckt", 1, "7", 49.0, 601.0, 8.0),
+        PdfTextObservation("r3_desc", 1, "Area LED Lighting (277V)", 95.0, 601.0, 8.0),
+        PdfTextObservation("r3_p", 1, "1P", 345.0, 601.0, 8.0),
+        PdfTextObservation("r3_b", 1, "20A", 393.0, 601.0, 8.0),
+        PdfTextObservation("r3_va", 1, "2.40", 618.0, 601.0, 8.0),
+        PdfTextObservation("r4_ckt", 1, "8-12", 49.0, 577.0, 8.0),
+        PdfTextObservation("r4_desc", 1, "SPARE / SPACE", 95.0, 577.0, 8.0),
+        PdfTextObservation("r4_p", 1, "\u2014", 345.0, 577.0, 8.0),
+        PdfTextObservation("r5_tot", 1, "TOTAL", 49.0, 554.0, 8.0),
+        PdfTextObservation("r5_desc", 1, "CONNECTED LOAD", 95.0, 554.0, 8.0),
+        # Unrelated worksheet rows below TOTAL must not be absorbed.
+        PdfTextObservation("w1_step", 1, "15", 49.0, 480.0, 8.0),
+        PdfTextObservation("w1_desc", 1, "Demand Calculation Step", 95.0, 480.0, 8.0),
+        PdfTextObservation("w1_val", 1, "10.0 kVA", 345.0, 480.0, 8.0),
+    )
+    schedules, consumed, confirmed = _panel_schedule_circuits(
+        texts,
+        (),
+        recognized_panels={"SB"},
+    )
+    assert confirmed == {"SB"}
+    assert schedules["SB"] == set(range(1, 13))
+    assert "w1_step" not in consumed
+
+
+def test_columnar_single_sided_schedule_without_electrical_columns_fails_closed() -> None:
+    from oabm.importers.pdf_electrical.importer import _panel_schedule_circuits
+
+    texts = (
+        PdfTextObservation("h1", 1, "PANEL SB SCHEDULE", 44.0, 740.0, 12.0),
+        PdfTextObservation("c0", 1, "CKT", 49.0, 672.0, 8.0),
+        PdfTextObservation("c1", 1, "DESCRIPTION", 95.0, 672.0, 8.0),
+        PdfTextObservation("r1_ckt", 1, "1", 49.0, 649.0, 8.0),
+        PdfTextObservation("r1_desc", 1, "General note item one", 95.0, 649.0, 8.0),
+        PdfTextObservation("r2_ckt", 1, "2", 49.0, 625.0, 8.0),
+        PdfTextObservation("r2_desc", 1, "General note item two", 95.0, 625.0, 8.0),
+    )
+    schedules, _consumed, confirmed = _panel_schedule_circuits(
+        texts,
+        (),
+        recognized_panels={"SB"},
+    )
+    assert confirmed == set()
+    assert schedules["SB"] == set()

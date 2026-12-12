@@ -4017,19 +4017,80 @@ _LEGEND_SHEET_ID_RE = re.compile(
     re.IGNORECASE,
 )
 _LEGEND_ONLY_SHEET_TITLE_RE = re.compile(
-    r"^\s*(?:ELECTRICAL\s+)?(?:SYMBOLS?\s+LIST|LEGEND\s+SHEET|"
-    r"SYMBOLS?\s+(?:AND|&)\s+(?:LEGEND|ABBREVIATIONS?|NOTES?)|"
-    r"LEGEND\s+(?:AND|&)\s+(?:ABBREVIATIONS?|GENERAL\s+NOTES?|NOTES?))\s*$",
+    r"^\s*(?:ELECTRICAL\s+)?(?:"
+    r"SYMBOLS?\s+LIST|LEGEND\s+SHEET|"
+    r"(?:SYMBOLS?|LEGEND)"
+    r"(?:(?:\s*,\s*(?:(?:AND|&)\s+)?|\s+(?:AND|&)\s+)"
+    r"(?:LEGEND|SYMBOLS?|ABBREVIATIONS?|GENERAL\s+NOTES?|NOTES?|SCHEDULES?|"
+    r"RISER(?:\s+DIAGRAM)?|(?:SINGLE|ONE)[\s-]+LINE(?:\s+DIAGRAM)?|DETAILS?))+"
+    r")\s*$",
     re.IGNORECASE,
 )
 _PLAN_OR_DIAGRAM_SHEET_TITLE_RE = re.compile(
     r"^\s*(?:(?:EXISTING|NEW|DEMOLITION|DEMO|ELECTRICAL|POWER|LIGHTING|FLOOR|ROOF|SITE|"
     r"REFLECTED\s+CEILING|RCP|FIRE\s+ALARM|LOW\s+VOLTAGE|TELECOM|COMMUNICATIONS?|"
-    r"SINGLE[\s-]+LINE|ONE[\s-]+LINE|PANEL|EQUIPMENT|FIXTURE|LUMINAIRE|"
     r"LEVEL\s+\S+|\d+(?:ST|ND|RD|TH)\s+FLOOR)\s+)+"
-    r"(?:PLAN|PLANS|DIAGRAM|RISER(?:\s+DIAGRAM)?|SCHEDULES?)(?:\s*\d+)?\s*$",
+    r"(?:PLAN|PLANS)(?:\s*\d+)?\s*$",
     re.IGNORECASE,
 )
+
+
+def _stacked_title_candidates(page_texts: Sequence[PdfTextObservation]) -> list[str]:
+    candidates: list[str] = []
+    normalized: list[tuple[PdfTextObservation, str]] = []
+    for obs in page_texts:
+        norm = " ".join(obs.text.split())
+        if norm:
+            candidates.append(norm)
+            normalized.append((obs, norm))
+    ordered = sorted(normalized, key=lambda item: (-item[0].y_pt, item[0].x_pt))
+    for idx, (head_obs, head_text) in enumerate(ordered):
+        upper = head_text.upper()
+        if not any(
+            token in upper
+            for token in (
+                "LEGEND",
+                "SYMBOL",
+                "PLAN",
+                "POWER",
+                "LIGHTING",
+                "ELECTRICAL",
+                "FLOOR",
+                "ROOF",
+                "SITE",
+                "LEVEL",
+            )
+        ):
+            continue
+        if len(head_text) > 48:
+            continue
+        chain_texts = [head_text]
+        prev_obs = head_obs
+        for next_obs, next_text in ordered[idx + 1 :]:
+            dy = prev_obs.y_pt - next_obs.y_pt
+            max_dy = max(36.0, (prev_obs.font_size_pt or 14.0) * 2.5)
+            if dy > max_dy:
+                break
+            if dy <= 0.5:
+                continue
+            max_dx = max(24.0, (prev_obs.font_size_pt or 14.0) * 1.5)
+            if abs(next_obs.x_pt - prev_obs.x_pt) > max_dx:
+                continue
+            if (
+                prev_obs.font_size_pt is not None
+                and next_obs.font_size_pt is not None
+                and abs(next_obs.font_size_pt - prev_obs.font_size_pt)
+                > max(2.0, prev_obs.font_size_pt * 0.25)
+            ):
+                continue
+            if len(next_text) > 48:
+                continue
+            chain_texts.append(next_text)
+            candidates.append(" ".join(chain_texts))
+            prev_obs = next_obs
+            if len(chain_texts) >= 4:
+                break
+    return candidates
 
 
 def _legend_only_pages(
@@ -4039,12 +4100,13 @@ def _legend_only_pages(
     active = set(active_legend_pages)
     if not active:
         return set()
-    by_page: dict[int, list[str]] = {}
+    by_page: dict[int, list[PdfTextObservation]] = {}
     for obs in texts:
         if obs.page in active:
-            by_page.setdefault(obs.page, []).append(" ".join(obs.text.split()))
+            by_page.setdefault(obs.page, []).append(obs)
     result: set[int] = set()
-    for page, lines in by_page.items():
+    for page, page_texts in by_page.items():
+        lines = _stacked_title_candidates(page_texts)
         if any(_LEGEND_ONLY_SHEET_TITLE_RE.fullmatch(line) for line in lines) and not any(
             _PLAN_OR_DIAGRAM_SHEET_TITLE_RE.fullmatch(line) for line in lines
         ):

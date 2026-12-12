@@ -617,9 +617,10 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     ),
     SymbolRule(r"\b(?:DISCONNECT|DISC)\b", "device", "disconnect", 0.92),
     SymbolRule(r"\b(?:SWITCH|SW)\b", "device", "switch", 0.75),
-    # Dimmer racks and panels are equipment, not switch legend rows.
+    # Dimmer racks, panels, and motion-sensing controls are not plain switch legend rows.
     SymbolRule(
         r"^(?!.*\b(?:RACK|PANEL|BOARD|CABINET|CONTROL|STATION)\b)"
+        r"(?!.*\b(?:OCCUPANCY|VACANCY)\s+SEN(?:S)?ORS?\b)"
         r".*\b(?:TOGGLE|DIMMER)\b",
         "device",
         "switch",

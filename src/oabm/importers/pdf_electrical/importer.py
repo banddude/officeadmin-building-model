@@ -14011,7 +14011,7 @@ class ElectricalPdfImporter:
                         }
                     )
                     continue
-                key = f"p{observation.page}:{kind}:{tag}"
+                key = f"p{observation.page}:{kind}:{canonical_type}:{tag}"
                 source = _provenance(
                     document,
                     element_id=observation.element_id,
@@ -14087,7 +14087,7 @@ class ElectricalPdfImporter:
                 for kind, canonical_type, tag, confidence in _text_entity_hits(combined):
                     if kind != "equipment":
                         continue
-                    key = f"p{page_num}:{kind}:{tag}"
+                    key = f"p{page_num}:{kind}:{canonical_type}:{tag}"
                     source = _provenance(
                         document,
                         element_id=header_obs.element_id,

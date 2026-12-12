@@ -2237,6 +2237,154 @@ def _inline_status_marker(
     return status, meaning, element_id
 
 
+_STACKED_TRANSFORMER_KVA_RE = re.compile(
+    r"^\s*(?:(?:\([ENR]\)|<[ENR]>)\s*)?(?P<kva>\d+(?:\.\d+)?)\s*KVA\s*$",
+    re.IGNORECASE,
+)
+_STEPDOWN_VOLTAGE_RATIO_RE = re.compile(
+    r"^\s*(?P<primary>\d{3,4}(?:/\d{3,4})?Y?)\s*V?\s*(?:[-\u2013\u2014]|\bTO\b)\s*"
+    r"(?P<secondary>\d{3,4}(?:Y?/\d{3,4})?)\s*V\s*$",
+    re.IGNORECASE,
+)
+_STANDALONE_STATUS_MARKER_RE = re.compile(
+    r"^\s*(?:\([ENR]\)|<[ENR]>)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _recognize_stacked_stepdown_transformers(
+    candidates: dict[str, _EntityCandidate],
+    texts_by_page_for_stack: Mapping[int, Sequence[PdfTextObservation]],
+    text_recognized_element_ids: set[str],
+    document: PdfElectricalDocument,
+) -> None:
+    """Recognize stacked KVA + primary-to-secondary voltage ratio transformer callouts."""
+    for page_num, page_obs in texts_by_page_for_stack.items():
+        kva_lines = [
+            obs
+            for obs in page_obs
+            if obs.element_id not in text_recognized_element_ids
+            and _STACKED_TRANSFORMER_KVA_RE.fullmatch(obs.text)
+        ]
+        if not kva_lines:
+            continue
+        ratio_lines = [
+            obs
+            for obs in page_obs
+            if obs.element_id not in text_recognized_element_ids
+            and _STEPDOWN_VOLTAGE_RATIO_RE.fullmatch(obs.text)
+        ]
+        if not ratio_lines:
+            continue
+        status_lines = [
+            obs
+            for obs in page_obs
+            if obs.element_id not in text_recognized_element_ids
+            and _STANDALONE_STATUS_MARKER_RE.fullmatch(obs.text)
+        ]
+        existing_page_equipment = [
+            cand
+            for cand in candidates.values()
+            if cand.page == page_num and cand.entity_kind == "equipment"
+        ]
+        for kva_obs in kva_lines:
+            if any(
+                0.0 < (cand.y_pt - kva_obs.y_pt) <= 36.0
+                and abs(cand.x_pt - kva_obs.x_pt) <= 45.0
+                for cand in existing_page_equipment
+            ):
+                continue
+            below_ratios = [
+                ratio_obs
+                for ratio_obs in ratio_lines
+                if 2.0 <= (kva_obs.y_pt - ratio_obs.y_pt) <= 24.0
+                and abs(ratio_obs.x_pt - kva_obs.x_pt) <= 30.0
+            ]
+            if len(below_ratios) != 1:
+                continue
+            ratio_obs = below_ratios[0]
+            ratio_match = _STEPDOWN_VOLTAGE_RATIO_RE.fullmatch(ratio_obs.text)
+            if ratio_match is None or (
+                ratio_match.group("primary").upper() == ratio_match.group("secondary").upper()
+            ):
+                continue
+            above_status = [
+                st_obs
+                for st_obs in status_lines
+                if 2.0 <= (st_obs.y_pt - kva_obs.y_pt) <= 24.0
+                and abs(st_obs.x_pt - kva_obs.x_pt) <= 24.0
+            ]
+            status_obs = above_status[0] if len(above_status) == 1 else None
+            parts = [
+                part
+                for part in (
+                    status_obs.text.strip() if status_obs is not None else "",
+                    kva_obs.text.strip(),
+                    ratio_obs.text.strip(),
+                )
+                if part
+            ]
+            combined = " ".join(parts)
+            key = f"p{page_num}:equipment:transformer:{kva_obs.element_id}"
+            confidence = 0.90
+            source = _provenance(
+                document,
+                element_id=kva_obs.element_id,
+                page=page_num,
+                method="pdf-text-pattern",
+                confidence=confidence,
+                attributes={
+                    "source_text": combined,
+                    "stacked_ratio_element_id": ratio_obs.element_id,
+                },
+            )
+            candidate = _EntityCandidate(
+                key=key,
+                entity_kind="equipment",
+                canonical_type="transformer",
+                tag=None,
+                identity_key=f"element:equipment:transformer:{kva_obs.element_id}",
+                page=page_num,
+                x_pt=ratio_obs.x_pt,
+                y_pt=ratio_obs.y_pt,
+                confidence=confidence,
+                primary_method="pdf-text-pattern",
+            )
+            candidate.merge_source(
+                element_id=kva_obs.element_id,
+                text=combined,
+                symbol_name=None,
+                x_pt=kva_obs.x_pt,
+                y_pt=kva_obs.y_pt,
+                confidence=confidence,
+                provenance=source,
+                method="pdf-text-pattern",
+            )
+            candidate.merge_source(
+                element_id=ratio_obs.element_id,
+                text=ratio_obs.text.strip(),
+                symbol_name=None,
+                x_pt=ratio_obs.x_pt,
+                y_pt=ratio_obs.y_pt,
+                confidence=confidence,
+                provenance=_provenance(
+                    document,
+                    element_id=ratio_obs.element_id,
+                    page=page_num,
+                    method="pdf-text-pattern",
+                    confidence=confidence,
+                    attributes={"source_text": ratio_obs.text.strip()},
+                ),
+                method="pdf-text-pattern",
+            )
+            candidates[key] = candidate
+            existing_page_equipment.append(candidate)
+            text_recognized_element_ids.add(kva_obs.element_id)
+            text_recognized_element_ids.add(ratio_obs.element_id)
+            if status_obs is not None:
+                text_recognized_element_ids.add(status_obs.element_id)
+
+
 def _attach_stacked_equipment_ratings(
     candidates: Mapping[str, _EntityCandidate],
     texts: Sequence[PdfTextObservation],
@@ -14196,6 +14344,9 @@ class ElectricalPdfImporter:
                     text_recognized_element_ids.add(header_obs.element_id)
                     text_recognized_element_ids.add(tag_obs.element_id)
 
+        _recognize_stacked_stepdown_transformers(
+            candidates, texts_by_page_for_stack, text_recognized_element_ids, document
+        )
         _attach_stacked_equipment_ratings(candidates, texts, document)
 
         inframe_symbols_skipped: dict[int, int] = {}

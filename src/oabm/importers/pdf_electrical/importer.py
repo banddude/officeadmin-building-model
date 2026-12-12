@@ -14190,6 +14190,14 @@ class ElectricalPdfImporter:
                 if legend_entry is None:
                     if f"{symbol.element_id}:text" in text_recognized_element_ids:
                         continue
+                    if (
+                        symbol.metadata.get("cad_shx_text") is True
+                        and _field_modifier_text(
+                            annotation_recognition["annotation_code"]
+                        )
+                        is not None
+                    ):
+                        continue
                     unresolved_observations.append(
                         {
                             "kind": "symbol",

@@ -610,7 +610,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.91,
     ),
     SymbolRule(
-        r"\b(?:OCCUPANCY|VACANCY)\s+SENSORS?\b",
+        r"\b(?:OCCUPANCY|VACANCY)\s+SEN(?:S)?ORS?\b",
         "device",
         "occupancy_sensor",
         0.96,
@@ -2781,6 +2781,15 @@ def _paths_touch(
 ) -> bool:
     if first.page != second.page:
         return False
+    f_min_x, f_min_y, f_max_x, f_max_y = _vector_bbox(first)
+    s_min_x, s_min_y, s_max_x, s_max_y = _vector_bbox(second)
+    if (
+        f_max_x + tolerance_pt < s_min_x
+        or s_max_x + tolerance_pt < f_min_x
+        or f_max_y + tolerance_pt < s_min_y
+        or s_max_y + tolerance_pt < f_min_y
+    ):
+        return False
     first_endpoints = (first.points_pt[0], first.points_pt[-1])
     second_endpoints = (second.points_pt[0], second.points_pt[-1])
     return any(
@@ -3910,7 +3919,17 @@ def _principal_axis_aligned_cloud_cached(
     angle = _cloud_principal_angle(normalized)
     if angle is None:
         return None
-    return _rotate_point_cloud(normalized, -angle)
+    rotated = _rotate_point_cloud(normalized, -angle)
+    xs = [point[0] for point in rotated]
+    ys = [point[1] for point in rotated]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    span = max(max_x - min_x, max_y - min_y)
+    if span <= 1e-9 or not math.isfinite(span):
+        return None
+    cx = (min_x + max_x) / 2.0
+    cy = (min_y + max_y) / 2.0
+    return tuple(((x - cx) / span, (y - cy) / span) for x, y in rotated)
 
 
 def _principal_axis_aligned_cloud(
@@ -4183,6 +4202,34 @@ def _cluster_match_score(
     # topology in the field. Point-cloud similarity alone can mistake a plain
     # ceiling-grid rectangle for a luminaire by ignoring the missing border.
     prototype_box = prototype.bbox_pt
+    cluster_box = cluster.bbox_pt
+    p_w = prototype_box[2] - prototype_box[0]
+    p_h = prototype_box[3] - prototype_box[1]
+    c_w = cluster_box[2] - cluster_box[0]
+    c_h = cluster_box[3] - cluster_box[1]
+    p_max = max(p_w, p_h)
+    p_min = min(p_w, p_h)
+    c_max = max(c_w, c_h)
+    c_min = min(c_w, c_h)
+    if p_max > 0.0 and c_max > 0.0:
+        scale_ratio = c_max / p_max
+        if scale_ratio < 0.45 or scale_ratio > 2.2:
+            return 0.0
+    if p_min >= 3.0 and c_min < 0.5:
+        return 0.0
+    p_strokes = len(prototype.vectors)
+    c_strokes = len(cluster.vectors)
+    if p_strokes >= 10 and c_strokes <= 4:
+        return 0.0
+    if p_strokes <= 6 and (c_strokes >= 16 or (p_strokes >= 4 and c_strokes <= 2)):
+        return 0.0
+    if (
+        c_strokes == 4
+        and cluster.stripped_text_tags
+        and not prototype.stripped_text_tags
+        and all(tag.isdigit() for tag in cluster.stripped_text_tags)
+    ):
+        return 0.0
     if (max(prototype_box[2]-prototype_box[0], prototype_box[3]-prototype_box[1])
             > _GLYPH_PATH_MAX_EXTENT_PT and _nested_rectangle_sample(prototype)
             and not _nested_rectangle_sample(cluster)):
@@ -5842,6 +5889,8 @@ def _glyph_cluster_vectors(
 
 def _cluster_opaque_vectors_with_wiring_separation(
     vectors: Sequence[PdfVectorPathObservation],
+    *,
+    raw_vectors: Sequence[PdfVectorPathObservation] | None = None,
 ) -> tuple[_VectorCluster, ...]:
     """Cluster foreground vectors while keeping thick wiring chains off thin symbols.
 
@@ -5884,15 +5933,28 @@ def _cluster_opaque_vectors_with_wiring_separation(
             clusters.extend(_cluster_small_vector_glyphs(page_vectors))
             continue
 
-        # Identify heavy stroke weights that actually form oversized chains
-        # (circuit wiring/routing) on this page.
+        raw_page_vectors = (
+            [v for v in raw_vectors if v.page == _page]
+            if raw_vectors is not None
+            else page_vectors
+        )
+        raw_by_lw: dict[float, list[PdfVectorPathObservation]] = {}
+        for vector in raw_page_vectors:
+            raw_lw = vector.metadata.get("line_width_pt")
+            rlw = round(float(raw_lw), 2) if raw_lw is not None else 0.0
+            raw_by_lw.setdefault(rlw, []).append(vector)
+
         wiring_weights: set[float] = set()
         for lw in heavy_candidates:
             lw_vectors = [v for v in page_vectors if weights_by_id[v.element_id] == lw]
+            raw_lw_vectors = raw_by_lw.get(lw, lw_vectors)
+            if len(raw_lw_vectors) > len(lw_vectors) * 1.25 and len(raw_lw_vectors) >= 12:
+                wiring_weights.add(lw)
+                continue
             if any(
                 (bbox := _vector_bbox(v))[2] - bbox[0] > _GLYPH_PATH_MAX_EXTENT_PT
                 or bbox[3] - bbox[1] > _GLYPH_PATH_MAX_EXTENT_PT
-                for v in lw_vectors
+                for v in raw_lw_vectors
             ):
                 wiring_weights.add(lw)
                 continue
@@ -5900,6 +5962,14 @@ def _cluster_opaque_vectors_with_wiring_separation(
             kept_count = sum(len(cluster.vectors) for cluster in lw_clusters)
             if kept_count < len(lw_vectors):
                 wiring_weights.add(lw)
+
+        zero_lw_vectors = [v for v in page_vectors if weights_by_id[v.element_id] == 0.0]
+        if zero_lw_vectors and any(
+            (bbox := _vector_bbox(v))[2] - bbox[0] > _GLYPH_PATH_MAX_EXTENT_PT
+            or bbox[3] - bbox[1] > _GLYPH_PATH_MAX_EXTENT_PT
+            for v in zero_lw_vectors
+        ):
+            wiring_weights.add(0.0)
 
         if not wiring_weights:
             clusters.extend(_cluster_small_vector_glyphs(page_vectors))
@@ -5930,8 +6000,10 @@ def _glyph_clusters(
     """
 
     opaque, screened = _glyph_cluster_groups(document, vectors)
+    screened_ids = {vector.element_id for vector in screened}
+    raw_opaque = tuple(v for v in vectors if v.element_id not in screened_ids)
     clusters = (
-        *_cluster_opaque_vectors_with_wiring_separation(opaque),
+        *_cluster_opaque_vectors_with_wiring_separation(opaque, raw_vectors=raw_opaque),
         *_cluster_small_vector_glyphs(screened),
     )
     return tuple(
@@ -8180,6 +8252,76 @@ def _resolve_explicit_legend_references(
                 legend_page=legend_page,
             )
         )
+    # Explicit sheet-index / drawing-list binding on an active legend page:
+    # when a cover/legend sheet prints a sheet index that names another
+    # sheet alias, bind that listed sheet to this legend page (fail-closed if
+    # multiple legend pages claim the same sheet).
+    sheet_index_heading_re = re.compile(
+        r"\b(?:SHEET\s+INDEX|DRAWING\s+INDEX|DRAWING\s+LIST|SHEET\s+LIST|SHEET\s+NUMBER\s+SHEET\s+NAME)\b",
+        re.IGNORECASE,
+    )
+    non_legend_alias_to_pages: dict[str, set[int]] = {}
+    for page, aliases in aliases_by_page.items():
+        if page in active_legend_pages:
+            continue
+        for alias in aliases:
+            if alias and alias not in alias_to_pages:
+                non_legend_alias_to_pages.setdefault(alias, set()).add(page)
+    for obs in texts:
+        if obs.page in active_legend_pages:
+            continue
+        normalized = _normalize_legend_alias(obs.text)
+        sheet_match = _ELEC_SHEET_ALIAS_RE.fullmatch(normalized)
+        if sheet_match:
+            alias = sheet_match.group(1).upper()
+            if alias not in alias_to_pages:
+                non_legend_alias_to_pages.setdefault(alias, set()).add(obs.page)
+
+    if non_legend_alias_to_pages:
+        non_legend_patterns = [
+            (alias, re.compile(rf"(?<![A-Z0-9]){re.escape(alias)}(?![A-Z0-9])"))
+            for alias in non_legend_alias_to_pages
+        ]
+        already_referenced_pages = {ref.page for ref in references}
+        index_claims_by_target_page: dict[int, list[_LegendReference]] = {}
+        for legend_page in sorted(active_legend_pages):
+            page_texts = [t for t in texts if t.page == legend_page]
+            index_headings = [
+                t for t in page_texts if sheet_index_heading_re.search(t.text)
+            ]
+            if not index_headings:
+                continue
+            for heading in index_headings:
+                for obs in page_texts:
+                    if obs.element_id == heading.element_id:
+                        continue
+                    if not (
+                        abs(obs.x_pt - heading.x_pt) <= 180.0
+                        and heading.y_pt - 400.0 <= obs.y_pt < heading.y_pt
+                    ):
+                        continue
+                    normalized = _normalize_legend_alias(obs.text)
+                    for alias, pattern in non_legend_patterns:
+                        if not pattern.search(normalized):
+                            continue
+                        for target_page in non_legend_alias_to_pages[alias]:
+                            if target_page in already_referenced_pages:
+                                continue
+                            index_claims_by_target_page.setdefault(target_page, []).append(
+                                _LegendReference(
+                                    page=target_page,
+                                    source_element_id=obs.element_id,
+                                    text=obs.text,
+                                    target_alias=alias,
+                                    legend_page=legend_page,
+                                )
+                            )
+        for target_page, claims in sorted(index_claims_by_target_page.items()):
+            legend_pages_claiming = {c.legend_page for c in claims}
+            if len(legend_pages_claiming) == 1:
+                claims.sort(key=lambda c: (c.source_element_id, c.target_alias))
+                references.append(claims[0])
+
     return (
         tuple(
             sorted(
@@ -11196,6 +11338,32 @@ def _recognize_legend_shapes(
         for element_id in cluster.source_element_ids
     }
 
+    single_line_heading_re = re.compile(
+        r"\b(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE|RISER)\b",
+        re.IGNORECASE,
+    )
+    single_line_sheet_re = re.compile(
+        r"\b(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE|RISER)\s+(?:DIAGRAM|SCHEMATIC|PLAN|DRAWING)\b",
+        re.IGNORECASE,
+    )
+    single_line_pages: set[int] = {
+        obs.page for obs in texts if single_line_sheet_re.search(obs.text)
+    }
+
+    def _remote_entries_for_page(legend_page: int, target_page: int) -> Sequence[_LegendEntry]:
+        entries = legend_entries_by_page.get(legend_page, ())
+        if not entries or target_page in single_line_pages:
+            return entries
+        non_single_line = tuple(
+            e
+            for e in entries
+            if not (
+                e.region.heading is not None
+                and single_line_heading_re.search(e.region.heading.text)
+            )
+        )
+        return non_single_line or entries
+
     for cluster in field_clusters:
         legend_entry, match_diagnostics = _match_cluster_to_legend_entries(
             cluster,
@@ -11213,9 +11381,9 @@ def _recognize_legend_shapes(
             for candidate_reference in references_by_page.get(cluster.page, ()):
                 remote_entry, diagnostics = _match_cluster_to_legend_entries(
                     cluster,
-                    legend_entries_by_page.get(
+                    _remote_entries_for_page(
                         candidate_reference.legend_page,
-                        (),
+                        cluster.page,
                     ),
                     texts=texts,
                 )
@@ -13419,7 +13587,7 @@ class ElectricalPdfImporter:
                 re.escape(panel)
                 for panel in sorted(recognized_panels, key=lambda item: (-len(item), item))
             )
-            + r")-\d+(?:\s*,\s*\d+)*\b",
+            + r")-\s*\d+(?:\s*,\s*\d+)*\b",
             re.IGNORECASE,
         ) if recognized_panels else None
         explicit_circuit_tag_texts = [
@@ -13441,10 +13609,12 @@ class ElectricalPdfImporter:
         # meant an arrowed leader whose annotation does not parse was never
         # assembled at all, so it could not be diagnosed -- which made
         # `no_panel_token` unreachable for exactly the case #72 names.
+        screened_background_ids = _screened_background_vector_ids(vectors)
         circuit_vectors = [
             vector
             for vector in vectors
             if vector.element_id not in homerun_arrowhead_ids
+            and vector.element_id not in screened_background_ids
             and not vector.closed
             and not _vector_contains_bezier(vector)
             and vector.element_id not in vector_symbol_ids

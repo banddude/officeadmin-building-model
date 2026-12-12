@@ -3255,6 +3255,16 @@ def _classify_symbol(
     *,
     ambiguity_margin: float,
 ) -> tuple[tuple[str, str, float] | None, list[dict[str, Any]]]:
+    if symbol.source_kind.startswith("annotation:") and symbol.metadata.get(
+        "cad_shx_text"
+    ):
+        contents = " ".join(str(symbol.metadata.get("contents") or "").split())
+        if (
+            _NOTE_PREFIX_RE.match(contents)
+            or len(contents) > 120
+            or len(contents.split()) > 16
+        ):
+            return None, []
     classification, ranked = _classify_semantic_text(
         _semantic_text(symbol),
         rules,

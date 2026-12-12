@@ -9258,3 +9258,67 @@ def test_columnar_single_sided_schedule_without_electrical_columns_fails_closed(
     )
     assert confirmed == set()
     assert schedules["SB"] == set()
+
+
+
+def test_angle_bracket_status_and_extended_equipment_labels() -> None:
+    doc = PdfElectricalDocument(
+        source_id="synthetic_yard_single_line.pdf",
+        page_count=1,
+        texts=(
+            PdfTextObservation("t1", 1, "<N>PANEL 'PA'", 100.0, 700.0, 10.0),
+            PdfTextObservation("t2", 1, "EMERGENCY LIGHTING PANEL 'EP-1'", 100.0, 640.0, 10.0),
+            PdfTextObservation("t3", 1, "DISTRIBUTION BOARD 'DB-1'", 100.0, 580.0, 10.0),
+            PdfTextObservation("t4", 1, "<E>HIGH VOLTAGE SWITCH 'HVS-1'", 100.0, 520.0, 10.0),
+            PdfTextObservation("t5", 1, "'ATS-2'", 100.0, 460.0, 10.0),
+            PdfTextObservation("t6", 1, "AUTOMATIC TRANSFER SWITCH 'ATS-3'", 100.0, 400.0, 10.0),
+            PdfTextObservation("t7", 1, "STANDBY GENERATOR 'G-2'", 100.0, 340.0, 10.0),
+        ),
+        vectors=(),
+    )
+    result = ElectricalPdfImporter().import_document(doc)
+    by_name = {eq.name: eq for eq in result.electrical_equipment}
+    assert by_name["PA"].equipment_type == "panelboard"
+    assert by_name["PA"].attributes["pdf_electrical"].get("status") == "N"
+    assert by_name["EP-1"].equipment_type == "panelboard"
+    assert by_name["DB-1"].equipment_type == "switchboard"
+    assert by_name["HVS-1"].equipment_type == "disconnect"
+    assert by_name["HVS-1"].attributes["pdf_electrical"].get("status") == "E"
+    assert by_name["ATS-2"].equipment_type == "transfer_switch"
+    assert by_name["ATS-3"].equipment_type == "transfer_switch"
+    assert by_name["G-2"].equipment_type == "generator"
+
+
+def test_stacked_two_line_equipment_header_and_quoted_tag() -> None:
+    doc = PdfElectricalDocument(
+        source_id="synthetic_stacked_equipment.pdf",
+        page_count=1,
+        texts=(
+            PdfTextObservation("g_hdr", 1, "<E>GENERATOR", 200.0, 500.0, 10.0),
+            PdfTextObservation("g_tag", 1, "'G-1'", 215.0, 487.0, 10.0),
+            PdfTextObservation("p_hdr", 1, "PNL", 400.0, 500.0, 10.0),
+            PdfTextObservation("p_tag", 1, "'LP-3'", 402.0, 487.0, 10.0),
+        ),
+        vectors=(),
+    )
+    result = ElectricalPdfImporter().import_document(doc)
+    by_name = {eq.name: eq for eq in result.electrical_equipment}
+    assert by_name["G-1"].equipment_type == "generator"
+    assert by_name["G-1"].attributes["pdf_electrical"].get("status") == "E"
+    assert by_name["LP-3"].equipment_type == "panelboard"
+
+
+def test_stacked_equipment_header_fails_closed_when_ambiguous_or_prose() -> None:
+    doc = PdfElectricalDocument(
+        source_id="synthetic_ambiguous_stack.pdf",
+        page_count=1,
+        texts=(
+            PdfTextObservation("amb_hdr", 1, "GENERATOR", 200.0, 500.0, 10.0),
+            PdfTextObservation("amb_t1", 1, "'G-1'", 190.0, 487.0, 10.0),
+            PdfTextObservation("amb_t2", 1, "'G-2'", 220.0, 487.0, 10.0),
+            PdfTextObservation("prose", 1, "DISTRIBUTION BOARD SHALL BE NEMA 3R", 100.0, 300.0, 10.0),
+        ),
+        vectors=(),
+    )
+    result = ElectricalPdfImporter().import_document(doc)
+    assert result.electrical_equipment == ()

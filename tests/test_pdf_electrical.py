@@ -8896,3 +8896,89 @@ def test_single_line_diagram_does_not_inherit_plan_view_legend_devices() -> None
     )
     model = ElectricalPdfImporter().import_document(doc)
     assert [d for d in model.electrical_devices if d.device_type == "receptacle_duplex"] == []
+
+
+def test_reflected_ceiling_plan_text_symbol_luminaire_legend_rows() -> None:
+    texts = (
+        PdfTextObservation(
+            element_id="p1:text:hdr",
+            page=1,
+            text="RCP SYMBOL LEGEND",
+            x_pt=820.0,
+            y_pt=620.0,
+        ),
+        PdfTextObservation(
+            element_id="p1:text:leg_exit_desc",
+            page=1,
+            text="EXIT SIGN",
+            x_pt=860.0,
+            y_pt=585.0,
+        ),
+        PdfTextObservation(
+            element_id="p1:text:leg_lf1_tok",
+            page=1,
+            text="LF1",
+            x_pt=820.0,
+            y_pt=560.0,
+        ),
+        PdfTextObservation(
+            element_id="p1:text:leg_lf1_desc",
+            page=1,
+            text="RECESSED LUMINAIRE TYPE ONE",
+            x_pt=860.0,
+            y_pt=560.0,
+        ),
+        PdfTextObservation(
+            element_id="p1:text:leg_lf2_tok",
+            page=1,
+            text="LF2",
+            x_pt=820.0,
+            y_pt=540.0,
+        ),
+        PdfTextObservation(
+            element_id="p1:text:leg_lf2_desc",
+            page=1,
+            text="SURFACE LUMINAIRE TYPE TWO",
+            x_pt=860.0,
+            y_pt=540.0,
+        ),
+        # Plan instances, including one next to a ceiling-height label
+        PdfTextObservation(
+            element_id="p1:text:plan_lf1_1",
+            page=1,
+            text="LF1",
+            x_pt=200.0,
+            y_pt=400.0,
+        ),
+        PdfTextObservation(
+            element_id="p1:text:ceil_ht",
+            page=1,
+            text="9\x27 - 0\"",
+            x_pt=260.0,
+            y_pt=400.0,
+        ),
+        PdfTextObservation(
+            element_id="p1:text:plan_lf2_1",
+            page=1,
+            text="LF2",
+            x_pt=320.0,
+            y_pt=340.0,
+        ),
+    )
+    vectors = (
+        PdfVectorPathObservation(
+            element_id="p1:vec:leg_exit_box",
+            page=1,
+            points_pt=((815.0, 580.0), (830.0, 580.0), (830.0, 590.0), (815.0, 590.0)),
+            closed=True,
+        ),
+    )
+    doc = PdfElectricalDocument(
+        source_id="synthetic:rcp-text-luminaire-legend",
+        page_count=1,
+        texts=texts,
+        vectors=vectors,
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    luminaires = [d for d in model.electrical_devices if d.device_type == "luminaire"]
+    assert len(luminaires) == 2

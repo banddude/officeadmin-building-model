@@ -4213,7 +4213,7 @@ def _cluster_match_score(
     c_min = min(c_w, c_h)
     if p_max > 0.0 and c_max > 0.0:
         scale_ratio = c_max / p_max
-        if scale_ratio < 0.45 or scale_ratio > 2.2:
+        if scale_ratio < 0.35 or scale_ratio > 2.2:
             return 0.0
     if p_min >= 3.0 and c_min < 0.5:
         return 0.0

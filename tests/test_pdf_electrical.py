@@ -9478,3 +9478,65 @@ def test_ev_charging_station_legend_label_classifies_as_evse() -> None:
         assert hit is not None, f"expected evse match for {label!r}"
         assert hit[0] == "device"
         assert hit[1] == "evse"
+
+
+def test_hyphenated_panel_switchboard_and_meter_labels() -> None:
+    """Hyphenated panel/switchboard/meter tags and standalone MAIN SWB extract cleanly."""
+    from oabm.importers.pdf_electrical.importer import _text_entity_hits
+
+    assert _text_entity_hits("PNL-A") == [("equipment", "panelboard", "A", 0.97)]
+    assert _text_entity_hits("(E)PNL-D") == [("equipment", "panelboard", "D", 0.97)]
+    assert _text_entity_hits("(R)PNL-B") == [("equipment", "panelboard", "B", 0.97)]
+    assert _text_entity_hits("PANEL-LP1") == [("equipment", "panelboard", "LP1", 0.97)]
+    # Pure numeric hyphenated suffix looks like a circuit callout and must not materialize a panel.
+    assert _text_entity_hits("PNL-1") == []
+
+    assert _text_entity_hits("MAIN SWB") == [("equipment", "switchboard", "MAIN SWB", 0.95)]
+    assert _text_entity_hits("(E)MAIN SWB") == [("equipment", "switchboard", "MAIN SWB", 0.95)]
+    assert _text_entity_hits("SWB-A") == [("equipment", "switchboard", "A", 0.95)]
+    assert _text_entity_hits("(E)MTR-A") == [("equipment", "meter", "A", 0.95)]
+    assert _text_entity_hits("METER M1") == [("equipment", "meter", "M1", 0.95)]
+
+
+def test_stacked_unquoted_bare_panel_tag_under_equipment_header() -> None:
+    """Stacked 2-line headers pair with tightly aligned unquoted bare tags below."""
+    doc = PdfElectricalDocument(
+        source_id="synthetic-stacked-bare-panel",
+        page_count=1,
+        texts=(
+            PdfTextObservation(
+                element_id="p1:text:0001",
+                page=1,
+                text="(R)PNL",
+                x_pt=100.0,
+                y_pt=200.0,
+            ),
+            PdfTextObservation(
+                element_id="p1:text:0002",
+                page=1,
+                text="A",
+                x_pt=100.0,
+                y_pt=185.0,
+            ),
+            PdfTextObservation(
+                element_id="p1:text:0003",
+                page=1,
+                text="(E)PNL",
+                x_pt=160.0,
+                y_pt=200.0,
+            ),
+            PdfTextObservation(
+                element_id="p1:text:0004",
+                page=1,
+                text="C",
+                x_pt=160.0,
+                y_pt=185.0,
+            ),
+        ),
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    panels = sorted(
+        (eq.name, eq.equipment_type) for eq in model.electrical_equipment
+    )
+    assert ("A", "panelboard") in panels
+    assert ("C", "panelboard") in panels

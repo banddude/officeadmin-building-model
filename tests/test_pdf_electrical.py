@@ -9063,3 +9063,59 @@ def test_detect_segmented_homerun_arrowheads_filters_equilateral_triangles() -> 
     )
     assert len(synthetic) == 1
     assert consumed == {"p1:v:a1", "p1:v:a2", "p1:v:a3"}
+
+
+def test_conductor_tick_marks_do_not_break_homerun_isolation(
+    tmp_path: Path,
+) -> None:
+    """Floating parallel conductor tick marks crossing a homerun wire do not create a false cycle."""
+    model = _circuit_probe_model(
+        tmp_path / "conductor-ticks-hr.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (RECEPT1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"1.0 w 180 450 m 288 450 l S\n"
+        b"0.25 w 230 446 m 236 454 l S\n"
+        b"0.25 w 233 446 m 239 454 l S\n"
+        b"0.25 w 236 446 m 242 454 l S\n"
+        b"1.0 w 288 447.5 m 300 450 l S\n"
+        b"288 452.5 m 300 450 l S\n"
+        b"288 447.5 m 288 452.5 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 255 460 Tm (LP1-14) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (14 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:conductor-ticks-hr",
+    )
+
+    assert [circuit.circuit_number for circuit in model.circuits] == ["14"]
+    pe = model.attributes["pdf_electrical"]
+    assert not [
+        item for item in pe["unresolved_circuits"] if item["reason"] == "branch_run_not_isolated"
+    ]
+
+
+def test_white_wipeout_mask_does_not_break_homerun_isolation(
+    tmp_path: Path,
+) -> None:
+    """Unstroked solid-white wipeout masks overlapping a wire do not trigger branch_run_not_isolated."""
+    model = _circuit_probe_model(
+        tmp_path / "wipeout-mask-hr.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (RECEPT1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"180 450 m 288 450 l S\n"
+        b"1 g 225 444 20 12 re f\n"
+        b"0 g 288 447.5 m 300 450 l S\n"
+        b"288 452.5 m 300 450 l S\n"
+        b"288 447.5 m 288 452.5 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 255 460 Tm (LP1-16) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (16 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:wipeout-mask-hr",
+    )
+
+    assert [circuit.circuit_number for circuit in model.circuits] == ["16"]
+    pe = model.attributes["pdf_electrical"]
+    assert not [
+        item for item in pe["unresolved_circuits"] if item["reason"] == "branch_run_not_isolated"
+    ]

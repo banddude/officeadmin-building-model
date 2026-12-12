@@ -3015,6 +3015,161 @@ def _point_segment_distance_pt(
     return _distance_pt(point[0], point[1], projected[0], projected[1])
 
 
+def _is_white_wipeout_mask(vector: PdfVectorPathObservation) -> bool:
+    """Return True for unstroked solid-white filled masks (CAD wipeouts)."""
+    paint_op = vector.metadata.get("paint_operator")
+    if paint_op not in {"f", "f*", "F"}:
+        return False
+    fill_gray = vector.metadata.get("fill_gray")
+    return isinstance(fill_gray, (int, float)) and float(fill_gray) >= 0.98
+
+
+def _segment_proper_intersection_params(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    q1: tuple[float, float],
+    q2: tuple[float, float],
+) -> tuple[float, float, float] | None:
+    """Return (u, v, sin_angle) if segments p1-p2 and q1-q2 intersect cleanly."""
+    dx1 = p2[0] - p1[0]
+    dy1 = p2[1] - p1[1]
+    dx2 = q2[0] - q1[0]
+    dy2 = q2[1] - q1[1]
+    denom = dx1 * dy2 - dy1 * dx2
+    len1 = math.hypot(dx1, dy1)
+    len2 = math.hypot(dx2, dy2)
+    if len1 <= 1e-9 or len2 <= 1e-9:
+        return None
+    sin_angle = abs(denom) / (len1 * len2)
+    if sin_angle <= 1e-6:
+        return None
+    qpx = q1[0] - p1[0]
+    qpy = q1[1] - p1[1]
+    u = (qpx * dy2 - qpy * dx2) / denom
+    v = (qpx * dy1 - qpy * dx1) / denom
+    if 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0:
+        return (u, v, sin_angle)
+    return None
+
+
+def _detect_conductor_tick_mark_ids(
+    circuit_vectors: Sequence[PdfVectorPathObservation],
+) -> set[str]:
+    """Identify floating diagonal conductor-count tick marks crossing wire runs.
+
+    CAD electrical plans mark hot/neutral/ground conductor counts on homerun
+    wires using short parallel diagonal slashes (typically 3-15pt long) that
+    cross the wire with both endpoints floating. Because adjacent ticks are
+    often spaced closer than the topology snap radius, leaving them in the
+    circuit graph causes false parallel-edge cycles (branch_run_not_isolated).
+    """
+    if not circuit_vectors:
+        return set()
+
+    cell_pt = 16.0
+    seg_grid: dict[tuple[int, int, int], list[tuple[int, tuple[float, float], tuple[float, float]]]] = {}
+    for idx, vec in enumerate(circuit_vectors):
+        for p1, p2 in _vector_segments(vec):
+            span = _distance_pt(p1[0], p1[1], p2[0], p2[1])
+            if span <= 1e-9:
+                continue
+            steps = max(1, int(span / cell_pt) + 1)
+            seen_cells: set[tuple[int, int]] = set()
+            for step in range(steps + 1):
+                ratio = step / steps
+                cx = int((p1[0] + (p2[0] - p1[0]) * ratio) // cell_pt)
+                cy = int((p1[1] + (p2[1] - p1[1]) * ratio) // cell_pt)
+                seen_cells.add((cx, cy))
+            for cx, cy in seen_cells:
+                seg_grid.setdefault((vec.page, cx, cy), []).append((idx, p1, p2))
+
+    # Pass 1: find floating 2-point strokes that cleanly cross another wire segment.
+    candidates: dict[int, tuple[tuple[float, float], tuple[float, float], float, bool]] = {}
+    for idx, vec in enumerate(circuit_vectors):
+        if vec.closed or len(vec.points_pt) != 2:
+            continue
+        a, b = vec.points_pt[0], vec.points_pt[1]
+        length = _distance_pt(a[0], a[1], b[0], b[1])
+        if not (3.0 <= length <= 15.0):
+            continue
+
+        cx_a, cy_a = int(a[0] // cell_pt), int(a[1] // cell_pt)
+        cx_b, cy_b = int(b[0] // cell_pt), int(b[1] // cell_pt)
+        neighbor_segs: list[tuple[int, tuple[float, float], tuple[float, float]]] = []
+        seen_keys: set[tuple[int, tuple[float, float], tuple[float, float]]] = set()
+        for cx in range(min(cx_a, cx_b) - 1, max(cx_a, cx_b) + 2):
+            for cy in range(min(cy_a, cy_b) - 1, max(cy_a, cy_b) + 2):
+                for entry in seg_grid.get((vec.page, cx, cy), ()):
+                    if entry[0] == idx or entry in seen_keys:
+                        continue
+                    seen_keys.add(entry)
+                    neighbor_segs.append(entry)
+
+        endpoint_attached = False
+        crossed_indices: list[int] = []
+        for other_idx, q1, q2 in neighbor_segs:
+            if (
+                _point_segment_distance_pt(a, q1, q2) <= 0.5
+                or _point_segment_distance_pt(b, q1, q2) <= 0.5
+            ):
+                endpoint_attached = True
+                break
+            hit = _segment_proper_intersection_params(a, b, q1, q2)
+            if hit is not None:
+                u, v, sin_angle = hit
+                if 0.15 <= u <= 0.85 and 0.02 <= v <= 0.98 and sin_angle >= 0.35:
+                    crossed_indices.append(other_idx)
+
+        if endpoint_attached or not crossed_indices:
+            continue
+
+        v_lw = vec.metadata.get("line_width_pt")
+        thinner_than_crossed = False
+        if isinstance(v_lw, (int, float)) and float(v_lw) > 0:
+            for other_idx in crossed_indices:
+                o_lw = circuit_vectors[other_idx].metadata.get("line_width_pt")
+                if isinstance(o_lw, (int, float)) and float(v_lw) < float(o_lw) * 0.75:
+                    thinner_than_crossed = True
+                    break
+        candidates[idx] = (a, b, length, thinner_than_crossed)
+
+    if not candidates:
+        return set()
+
+    # Pass 2: confirm via thinner stroke weight or parallel floating sibling tick.
+    confirmed_ids: set[str] = set()
+    by_page: dict[int, list[int]] = {}
+    for idx in candidates:
+        by_page.setdefault(circuit_vectors[idx].page, []).append(idx)
+
+    for page_indices in by_page.values():
+        for i in page_indices:
+            a1, b1, len1, thinner = candidates[i]
+            if thinner:
+                confirmed_ids.add(circuit_vectors[i].element_id)
+                continue
+            dx1, dy1 = (b1[0] - a1[0]) / len1, (b1[1] - a1[1]) / len1
+            mid1_x, mid1_y = (a1[0] + b1[0]) * 0.5, (a1[1] + b1[1]) * 0.5
+            for j in page_indices:
+                if i == j:
+                    continue
+                a2, b2, len2, _ = candidates[j]
+                if not (0.7 <= (len2 / len1) <= 1.43):
+                    continue
+                mid2_x, mid2_y = (a2[0] + b2[0]) * 0.5, (a2[1] + b2[1]) * 0.5
+                if _distance_pt(mid1_x, mid1_y, mid2_x, mid2_y) > 8.0:
+                    continue
+                dx2, dy2 = (b2[0] - a2[0]) / len2, (b2[1] - a2[1]) / len2
+                if abs(dx1 * dx2 + dy1 * dy2) < 0.95:
+                    continue
+                perp = abs((mid2_x - mid1_x) * (-dy1) + (mid2_y - mid1_y) * dx1)
+                if 0.5 <= perp <= 6.0:
+                    confirmed_ids.add(circuit_vectors[i].element_id)
+                    break
+
+    return confirmed_ids
+
+
 def _point_path_distance_pt(
     point: tuple[float, float],
     observation: PdfVectorPathObservation,
@@ -14437,6 +14592,13 @@ class ElectricalPdfImporter:
             and vector.element_id not in circuit_glyph_exclusions
             and any(first != second for first, second in _vector_segments(vector))
         ]
+        conductor_tick_ids = _detect_conductor_tick_mark_ids(circuit_vectors)
+        if conductor_tick_ids:
+            circuit_vectors = [
+                vector
+                for vector in circuit_vectors
+                if vector.element_id not in conductor_tick_ids
+            ]
 
         # Spatial index so neighbour lookup is local instead of all-pairs. Cells
         # are keyed by page, and each vector is registered along its segments at
@@ -14523,6 +14685,7 @@ class ElectricalPdfImporter:
             if vector.closed
             and vector.element_id not in vector_symbol_ids
             and vector.element_id not in homerun_arrowhead_ids
+            and not _is_white_wipeout_mask(vector)
         ]
         closed_grid: dict[tuple[int, int, int], list[int]] = {}
         for index, vector in enumerate(unclaimed_closed):

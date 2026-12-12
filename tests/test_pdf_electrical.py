@@ -9540,3 +9540,23 @@ def test_stacked_unquoted_bare_panel_tag_under_equipment_header() -> None:
     )
     assert ("A", "panelboard") in panels
     assert ("C", "panelboard") in panels
+
+
+def test_distinct_equipment_types_sharing_tag_do_not_collide() -> None:
+    document = PdfElectricalDocument(
+        source_id="pdf:shared-tag-equipment",
+        page_count=1,
+        texts=(
+            PdfTextObservation("t1", 1, "PNL-A", 120.0, 200.0),
+            PdfTextObservation("t2", 1, "PNL-B", 120.0, 240.0),
+            PdfTextObservation("t3", 1, "(E)MTR-A", 420.0, 200.0),
+            PdfTextObservation("t4", 1, "(E)MTR-B", 420.0, 240.0),
+        ),
+    )
+
+    model = ElectricalPdfImporter().import_document(document)
+    equipment = {(item.equipment_type, item.name) for item in model.electrical_equipment}
+    assert ("panelboard", "A") in equipment
+    assert ("panelboard", "B") in equipment
+    assert ("meter", "A") in equipment
+    assert ("meter", "B") in equipment

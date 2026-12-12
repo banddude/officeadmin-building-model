@@ -9322,3 +9322,22 @@ def test_stacked_equipment_header_fails_closed_when_ambiguous_or_prose() -> None
     )
     result = ElectricalPdfImporter().import_document(doc)
     assert result.electrical_equipment == ()
+
+
+
+def test_vacancy_and_occupancy_sensor_toggle_or_dimmer_classifies_as_sensor() -> None:
+    rules = pdf_electrical_importer.DEFAULT_SYMBOL_RULES
+
+    for label in ("WALL VACANCY SENSOR WITH TOGGLE", "CEILING OCCUPANCY SENSOR DIMMER"):
+        classification, _ranked = pdf_electrical_importer._classify_semantic_text(
+            label, rules, ambiguity_margin=0.08
+        )
+        assert classification is not None, label
+        assert classification[0] == "device"
+        assert classification[1] == "occupancy_sensor"
+
+    # Plain occupancy toggle without the word SENSOR still classifies as switch.
+    plain, _ranked = pdf_electrical_importer._classify_semantic_text(
+        "OCCUPANCY TOGGLE", rules, ambiguity_margin=0.08
+    )
+    assert plain is not None and plain[1] == "switch"

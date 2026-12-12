@@ -8272,6 +8272,15 @@ def _resolve_explicit_legend_references(
         r"\b(?:SHEET\s+INDEX|DRAWING\s+INDEX|DRAWING\s+LIST|SHEET\s+LIST|SHEET\s+NUMBER\s+SHEET\s+NAME)\b",
         re.IGNORECASE,
     )
+    sheet_index_non_plan_re = re.compile(
+        r"\b(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE|RISER\s+DIAGRAM|"
+        r"(?:PANEL|LOAD|EQUIPMENT|FIXTURE|LUMINAIRE)\s+SCHEDULES?|"
+        r"SCHEDULE\s*-\s*SHEET|(?:GENERAL|ELECTRICAL)\s+NOTES?|"
+        r"DETAILS?|(?:COVER|TITLE)\s+SHEET|SPECIFICATIONS?|"
+        r"SYMBOLS?\s+(?:AND|&)\s+LEGEND|ABBREVIATIONS?)\b",
+        re.IGNORECASE,
+    )
+    sheet_index_plan_re = re.compile(r"\bPLAN\b", re.IGNORECASE)
     non_legend_alias_to_pages: dict[str, set[int]] = {}
     for page, aliases in aliases_by_page.items():
         if page in active_legend_pages:
@@ -8310,6 +8319,11 @@ def _resolve_explicit_legend_references(
                     if not (
                         abs(obs.x_pt - heading.x_pt) <= 180.0
                         and heading.y_pt - 400.0 <= obs.y_pt < heading.y_pt
+                    ):
+                        continue
+                    if (
+                        sheet_index_non_plan_re.search(obs.text)
+                        and not sheet_index_plan_re.search(obs.text)
                     ):
                         continue
                     normalized = _normalize_legend_alias(obs.text)
@@ -11727,8 +11741,16 @@ def _recognize_legend_shapes(
 
     def _remote_entries_for_page(legend_page: int, target_page: int) -> Sequence[_LegendEntry]:
         entries = legend_entries_by_page.get(legend_page, ())
-        if not entries or target_page in single_line_pages:
+        if not entries:
             return entries
+        if target_page in single_line_pages:
+            single_line_only = tuple(
+                e
+                for e in entries
+                if e.region.heading is not None
+                and single_line_heading_re.search(e.region.heading.text)
+            )
+            return single_line_only
         non_single_line = tuple(
             e
             for e in entries

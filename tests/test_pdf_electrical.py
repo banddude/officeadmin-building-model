@@ -8829,3 +8829,70 @@ def test_lighting_plan_rotated_troffer_pattern_recognition_and_gate() -> None:
     )
     power_model = import_document(power_doc)
     assert [d for d in power_model.electrical_devices if d.device_type == "luminaire"] == []
+
+
+def test_sheet_index_skips_non_plan_sheets_and_keeps_combined_plan_sheets() -> None:
+    from oabm.importers.pdf_electrical.importer import _resolve_explicit_legend_references
+
+    texts = (
+        PdfTextObservation("p1:t0", 1, "E001", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p1:t1", 1, "SHEET INDEX", 1200.0, 800.0, 10.0),
+        PdfTextObservation("p1:t2", 1, "E002 ELECTRICAL SINGLE LINE DIAGRAM", 1200.0, 770.0, 9.0),
+        PdfTextObservation("p1:t3", 1, "E003 PANEL SCHEDULE - SHEET", 1200.0, 745.0, 9.0),
+        PdfTextObservation("p1:t4", 1, "E004 ELECTRICAL DETAILS", 1200.0, 720.0, 9.0),
+        PdfTextObservation("p1:t5", 1, "E005 GENERAL NOTES", 1200.0, 695.0, 9.0),
+        PdfTextObservation("p1:t6", 1, "E101 LIGHTING PLAN", 1200.0, 670.0, 9.0),
+        PdfTextObservation("p1:t7", 1, "E102 POWER PLAN & DETAILS", 1200.0, 645.0, 9.0),
+        PdfTextObservation("p2:t0", 2, "E002", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p3:t0", 3, "E003", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p4:t0", 4, "E004", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p5:t0", 5, "E005", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p6:t0", 6, "E101", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p7:t0", 7, "E102", 2000.0, 60.0, 12.0),
+    )
+    refs, unresolved = _resolve_explicit_legend_references(
+        texts=texts,
+        aliases_by_page={1: ("E001",)},
+        active_legend_pages={1},
+    )
+    assert not unresolved
+    bound_pages = {(ref.page, ref.target_alias) for ref in refs}
+    assert bound_pages == {(6, "E101"), (7, "E102")}
+
+
+def test_single_line_diagram_does_not_inherit_plan_view_legend_devices() -> None:
+    def _square(eid: str, page: int, cx: float, cy: float, half: float = 5.0) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=page,
+            points_pt=(
+                (cx - half, cy - half),
+                (cx + half, cy - half),
+                (cx + half, cy + half),
+                (cx - half, cy + half),
+                (cx - half, cy - half),
+            ),
+            closed=True,
+        )
+
+    doc = PdfElectricalDocument(
+        source_id="synthetic:single-line-legend-isolation",
+        page_count=2,
+        texts=(
+            PdfTextObservation("p1:t0", 1, "E001", 900.0, 40.0, 12.0),
+            PdfTextObservation("p1:h1", 1, "ELECTRICAL LEGEND:", 80.0, 500.0, 11.0),
+            PdfTextObservation("p1:r1", 1, "DUPLEX RECEPTACLE", 140.0, 460.0, 9.0),
+            PdfTextObservation("p1:r2", 1, "JUNCTION BOX", 140.0, 420.0, 9.0),
+            PdfTextObservation("p2:t0", 2, "E002", 900.0, 40.0, 12.0),
+            PdfTextObservation("p2:t1", 2, "ELECTRICAL SINGLE LINE DIAGRAM", 400.0, 740.0, 12.0),
+            PdfTextObservation("p2:t2", 2, "SEE LEGEND ON E001", 100.0, 700.0, 9.0),
+        ),
+        vectors=(
+            _square("p1:v1", 1, 100.0, 460.0, half=5.0),
+            _square("p1:v2", 1, 100.0, 420.0, half=8.0),
+            # Same square glyph appearing inside the single-line diagram
+            _square("p2:v1", 2, 300.0, 400.0, half=5.0),
+        ),
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    assert [d for d in model.electrical_devices if d.device_type == "receptacle_duplex"] == []

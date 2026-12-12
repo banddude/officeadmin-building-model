@@ -2308,6 +2308,65 @@ def _match_concatenated_homerun_tags(
     return parsed, None
 
 
+def _split_concatenated_homerun_observation(
+    observation: PdfTextObservation,
+    recognized_panels: Iterable[str],
+) -> list[PdfTextObservation] | None:
+    """Split a concatenated homerun text observation into positioned sub-tags.
+
+    When PDF extraction merges adjacent homerun labels (e.g. ``LP1- 2LP1- 3``)
+    into one text observation sitting across multiple parallel homerun arrows,
+    this returns one virtual observation per tag shifted horizontally according
+    to its character-span midpoint and font size so parallel homerun matching
+    can pair each tag with its own arrowhead.
+    """
+    text = observation.text
+    if text.count("-") < 2:
+        return None
+    ordered = sorted(
+        {panel for panel in recognized_panels if panel},
+        key=len,
+        reverse=True,
+    )
+    if not ordered:
+        return None
+    panel_alt = "|".join(re.escape(panel) for panel in ordered)
+    tag_re = re.compile(
+        rf"(?P<panel>{panel_alt})\s*-\s*(?P<circuits>\d+(?:\s*,\s*\d+)*?)"
+        rf"(?=$|\s|[/&]|-\s*\d|,\s*(?!\d)|(?:{panel_alt})\s*-\s*\d)",
+        re.IGNORECASE,
+    )
+    matches = list(tag_re.finditer(text))
+    if len(matches) < 2:
+        return None
+    first_start = matches[0].start()
+    if first_start > 0 and re.match(r"[A-Z0-9_.-]", text[first_start - 1], re.IGNORECASE):
+        return None
+    for prev_match, next_match in zip(matches, matches[1:]):
+        if text[prev_match.end() : next_match.start()].strip():
+            return None
+    if _TRAILING_CIRCUIT_LIST_RE.match(text[matches[-1].end() :]):
+        return None
+    total_mid = len(text) / 2.0
+    char_w = max(float(observation.font_size_pt or 8.0), 4.0) * 0.55
+    parts: list[PdfTextObservation] = []
+    for idx, match in enumerate(matches):
+        sub_mid = (match.start() + match.end()) / 2.0
+        dx = (sub_mid - total_mid) * char_w
+        parts.append(
+            PdfTextObservation(
+                page=observation.page,
+                text=match.group(0).strip(),
+                x_pt=observation.x_pt + dx,
+                y_pt=observation.y_pt,
+                element_id=f"{observation.element_id}#split:{idx}",
+                font_size_pt=observation.font_size_pt,
+                branch_legend_paint_supported=observation.branch_legend_paint_supported,
+            )
+        )
+    return parts
+
+
 def _parse_explicit_circuit_tag(
     text: str,
     *,
@@ -3358,7 +3417,7 @@ def _disambiguate_parallel_homerun_annotations(
     assigned: dict[int, PdfTextObservation] = {}
     for page, page_comps in comps_by_page.items():
         page_anns = explicit_by_page.get(page, [])
-        if len(page_comps) < 2 or len(page_anns) < 2:
+        if len(page_comps) < 2 or not page_anns:
             continue
 
         comp_to_anns: dict[int, set[int]] = {ci: set() for ci in page_comps}
@@ -3396,17 +3455,33 @@ def _disambiguate_parallel_homerun_annotations(
                                 queue_c.append(next_ci)
 
             k = len(cluster_comps)
-            if k < 2 or k > 7 or len(cluster_anns) != k:
+            if k < 2 or k > 7:
+                continue
+            effective_anns: list[tuple[int, PdfTextObservation]] = []
+            if len(cluster_anns) == k:
+                effective_anns = [(ai, page_anns[ai]) for ai in cluster_anns]
+            elif len(cluster_anns) < k:
+                for ai in cluster_anns:
+                    split_parts = _split_concatenated_homerun_observation(
+                        page_anns[ai],
+                        recognized_panels,
+                    )
+                    if split_parts is not None:
+                        effective_anns.extend((ai, part) for part in split_parts)
+                    else:
+                        effective_anns.append((ai, page_anns[ai]))
+                if len(effective_anns) != k:
+                    continue
+            else:
                 continue
 
             # Precompute arrowhead distances for every (comp, ann) in the cluster.
             cost_matrix: dict[tuple[int, int], float] = {}
             for ci in cluster_comps:
                 arrows = comp_arrows[ci]
-                for ai in cluster_anns:
-                    obs = page_anns[ai]
+                for ei, (_, obs) in enumerate(effective_anns):
                     pt = (obs.x_pt, obs.y_pt)
-                    cost_matrix[(ci, ai)] = min(
+                    cost_matrix[(ci, ei)] = min(
                         _point_segment_distance_pt(pt, s1, s2)
                         for arrow in arrows
                         for s1, s2 in _vector_segments(arrow)
@@ -3415,14 +3490,15 @@ def _disambiguate_parallel_homerun_annotations(
             best_cost: float | None = None
             second_cost: float | None = None
             best_perm: tuple[int, ...] | None = None
-            for perm in itertools.permutations(cluster_anns):
+            for perm in itertools.permutations(range(len(effective_anns))):
                 valid = True
                 total = 0.0
-                for ci, ai in zip(cluster_comps, perm):
-                    if ai not in comp_to_anns[ci]:
+                for ci, ei in zip(cluster_comps, perm):
+                    parent_ai = effective_anns[ei][0]
+                    if parent_ai not in comp_to_anns[ci]:
                         valid = False
                         break
-                    c = cost_matrix[(ci, ai)]
+                    c = cost_matrix[(ci, ei)]
                     if c > radius_pt:
                         valid = False
                         break
@@ -3441,8 +3517,8 @@ def _disambiguate_parallel_homerun_annotations(
             if second_cost is not None:
                 if (second_cost - best_cost) < 8.0 or best_cost > second_cost * 0.85:
                     continue
-            for ci, ai in zip(cluster_comps, best_perm):
-                assigned[ci] = page_anns[ai]
+            for ci, ei in zip(cluster_comps, best_perm):
+                assigned[ci] = effective_anns[ei][1]
 
     return assigned
 
@@ -15875,6 +15951,10 @@ class ElectricalPdfImporter:
                 continue
             observation, panel_tag, numbers, reason_code = parsed[0]
             consumed_explicit_tag_ids.add(observation.element_id)
+            if "#split:" in observation.element_id:
+                consumed_explicit_tag_ids.add(
+                    observation.element_id.split("#split:", 1)[0]
+                )
             if annotation_claim_counts.get(observation.element_id, 0) > 1:
                 unresolved_circuits.append(
                     {
@@ -15939,8 +16019,21 @@ class ElectricalPdfImporter:
                     }
                 )
                 continue
+            provenance_observation = (
+                PdfTextObservation(
+                    page=observation.page,
+                    text=observation.text,
+                    x_pt=observation.x_pt,
+                    y_pt=observation.y_pt,
+                    element_id=observation.element_id.split("#split:", 1)[0],
+                    font_size_pt=observation.font_size_pt,
+                    branch_legend_paint_supported=observation.branch_legend_paint_supported,
+                )
+                if "#split:" in observation.element_id
+                else observation
+            )
             record_explicit_circuit(
-                observation=observation,
+                observation=provenance_observation,
                 panel_tag=panel_tag,
                 numbers=numbers,
                 load_entities=load_entities,

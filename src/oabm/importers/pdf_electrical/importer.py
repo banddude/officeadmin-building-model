@@ -1893,16 +1893,23 @@ _PANEL_RE = re.compile(r"\b(?:PANEL|PNL)\s+['\"\u2018\u2019\u201c\u201d]?(?P<tag
 # Only a standalone label (optionally prefixed with a CAD status marker such as
 # "(E)" or "(N)") or a label followed by explicit electrical ratings can
 # materialize a panelboard from text. Circuit callouts are handled below.
+_PANEL_STATUS_PREFIX_RE = (
+    r"(?:\([A-Z]{1,4}\)\s*|<[A-Z]{1,4}>\s*|(?:EXISTING|NEW|FUTURE|RELOCATED)\s+)?"
+)
+_PANEL_MODIFIER_PREFIX_RE = (
+    r"(?:(?:EMERGENCY|STANDBY|CRITICAL|NORMAL|ESSENTIAL|LIGHTING|POWER|BRANCH|"
+    r"DISTRIBUTION|MAIN|SUB|HOUSE|SITE|EXTERIOR|INTERIOR|RECEPTACLE|MECHANICAL|HVAC)\s+){0,2}"
+)
 _PANEL_EQUIPMENT_RE = re.compile(
-    r"\s*(?:\([A-Z]{1,4}\)\s*|(?:EXISTING|NEW|FUTURE|RELOCATED)\s+)?"
-    r"(?:PANEL|PNL)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?"
+    rf"\s*{_PANEL_STATUS_PREFIX_RE}{_PANEL_MODIFIER_PREFIX_RE}"
+    r"(?:PANELBOARD|PANEL|PNL)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?"
     r"(?:\s+\d+Y?(?:/\d+)?\s*V)?(?:\s+[123]\s*PH)?(?:\s+\d+\s*A)?"
     r"(?:\s*\([^)]*\))?\s*",
     re.IGNORECASE,
 )
 _PANEL_COLON_RATING_RE = re.compile(
-    r"\s*(?:\([A-Z]{1,4}\)\s*|(?:EXISTING|NEW|FUTURE|RELOCATED)\s+)?"
-    r"(?:PANEL|PNL)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?\s*:\s*"
+    rf"\s*{_PANEL_STATUS_PREFIX_RE}{_PANEL_MODIFIER_PREFIX_RE}"
+    r"(?:PANELBOARD|PANEL|PNL)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?\s*:\s*"
     r"(?P<ratings>.+?)\s*$",
     re.IGNORECASE,
 )
@@ -1938,7 +1945,7 @@ _EQUIPMENT_BARE_TAGS = frozenset({
 _EQUIPMENT_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR|DISTRIBUTION\s+BOARD|DIST\.?\s+BOARD)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
             re.IGNORECASE,
         ),
         "switchboard",
@@ -1950,6 +1957,50 @@ _EQUIPMENT_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         "transformer",
     ),
+    (
+        re.compile(
+            r"\b(?:(?:HIGH|MEDIUM)\s+VOLTAGE\s+SWITCH|(?:HV|MV|DISCONNECT|SAFETY|FUSED|MAIN)\s+SWITCH)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            re.IGNORECASE,
+        ),
+        "disconnect",
+    ),
+    (
+        re.compile(
+            r"\b(?:(?:AUTOMATIC|MANUAL)\s+TRANSFER\s+SWITCH|TRANSFER\s+SWITCH|ATS)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            re.IGNORECASE,
+        ),
+        "transfer_switch",
+    ),
+    (
+        re.compile(
+            r"^\s*(?P<quote>['\"\u2018\u2019\u201c\u201d])(?P<tag>ATS[-_.]?\d+[A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]\s*$",
+            re.IGNORECASE,
+        ),
+        "transfer_switch",
+    ),
+    (
+        re.compile(
+            r"\b(?:(?:EMERGENCY|STANDBY)\s+)?GENERATOR\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            re.IGNORECASE,
+        ),
+        "generator",
+    ),
+)
+_STACKED_EQUIPMENT_HEADER_RE = re.compile(
+    rf"^\s*{_PANEL_STATUS_PREFIX_RE}"
+    r"(?:"
+    rf"{_PANEL_MODIFIER_PREFIX_RE}(?:PANELBOARD|PANEL|PNL)"
+    r"|SWBD|SWGR|SWITCHBOARD|SWITCHGEAR|DISTRIBUTION\s+BOARD|DIST\.?\s+BOARD"
+    r"|XFMR|TRANSFORMER"
+    r"|(?:HIGH|MEDIUM)\s+VOLTAGE\s+SWITCH|(?:HV|MV|DISCONNECT|SAFETY|FUSED|MAIN)\s+SWITCH"
+    r"|(?:AUTOMATIC|MANUAL)\s+TRANSFER\s+SWITCH|TRANSFER\s+SWITCH|ATS"
+    r"|(?:(?:EMERGENCY|STANDBY)\s+)?GENERATOR"
+    r")\s*$",
+    re.IGNORECASE,
+)
+_QUOTED_EQUIPMENT_TAG_ONLY_RE = re.compile(
+    r"^\s*['\"\u2018\u2019\u201c\u201d][A-Z0-9][A-Z0-9_.-]*['\"\u2018\u2019\u201c\u201d]\s*$",
+    re.IGNORECASE,
 )
 _INSTANCE_SUFFIX_RE = r"(?:[0-9]+|[-_.][A-Z0-9]+)?"
 _DEVICE_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -2067,7 +2118,10 @@ _VOLTAGE_RE = re.compile(
     r"\b(?P<v1>\d+(?:\.\d+)?)Y?(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*V\b",
     re.IGNORECASE,
 )
-_INLINE_STATUS_PREFIX_RE = re.compile(r"^\s*\((?P<status>[ENR])\)\s*\S", re.IGNORECASE)
+_INLINE_STATUS_PREFIX_RE = re.compile(
+    r"^\s*(?:\((?P<status>[ENR])\)|<(?P<status_angle>[ENR])>)\s*\S",
+    re.IGNORECASE,
+)
 _EQUIPMENT_RATING_TOKEN_RE = re.compile(
     r"(?:"
     r"(?:\d+(?:\.\d+)?\s*:\s*)?\d+(?:\.\d+)?Y?(?:\s*/\s*\d+(?:\.\d+)?)?\s*V(?:AC)?"
@@ -2107,7 +2161,7 @@ def _inline_status_marker(
         match = _INLINE_STATUS_PREFIX_RE.match(source_text)
         if not match:
             continue
-        status = match.group("status").upper()
+        status = (match.group("status") or match.group("status_angle")).upper()
         matched.append((status, item.source_element_id))
     if not matched:
         return None
@@ -13814,6 +13868,77 @@ class ElectricalPdfImporter:
                     provenance=source,
                     method="pdf-text-pattern",
                 )
+
+        # Pair stacked 2-line equipment headers (e.g. "<E>GENERATOR" above "'GEN-1'",
+        # or "PNL" above "'LP-1'") when a single unique quoted tag sits directly below.
+        texts_by_page_for_stack: dict[int, list[PdfTextObservation]] = {}
+        for obs in texts:
+            if (
+                obs.element_id in legend_text_ids
+                or obs.element_id in annotation_code_text_ids
+                or (obs.page, obs.element_id) in claimed_source_ids
+            ):
+                continue
+            texts_by_page_for_stack.setdefault(obs.page, []).append(obs)
+        for page_num, page_obs in texts_by_page_for_stack.items():
+            quoted_tags = [
+                obs for obs in page_obs if _QUOTED_EQUIPMENT_TAG_ONLY_RE.fullmatch(obs.text)
+            ]
+            if not quoted_tags:
+                continue
+            for header_obs in page_obs:
+                if not _STACKED_EQUIPMENT_HEADER_RE.fullmatch(header_obs.text):
+                    continue
+                below = [
+                    tag_obs
+                    for tag_obs in quoted_tags
+                    if 2.0 <= (header_obs.y_pt - tag_obs.y_pt) <= 24.0
+                    and abs(tag_obs.x_pt - header_obs.x_pt) <= 45.0
+                ]
+                if len(below) != 1:
+                    continue
+                tag_obs = below[0]
+                combined = f"{header_obs.text.strip()} {tag_obs.text.strip()}"
+                for kind, canonical_type, tag, confidence in _text_entity_hits(combined):
+                    if kind != "equipment":
+                        continue
+                    key = f"p{page_num}:{kind}:{tag}"
+                    source = _provenance(
+                        document,
+                        element_id=header_obs.element_id,
+                        page=page_num,
+                        method="pdf-text-pattern",
+                        confidence=confidence,
+                        attributes={
+                            "source_text": combined,
+                            "stacked_tag_element_id": tag_obs.element_id,
+                        },
+                    )
+                    candidate = candidates.get(key)
+                    if candidate is None:
+                        candidate = _EntityCandidate(
+                            key=key,
+                            entity_kind=kind,
+                            canonical_type=canonical_type,
+                            tag=tag,
+                            identity_key=f"tag:{kind}:{canonical_type}:{tag}",
+                            page=page_num,
+                            x_pt=tag_obs.x_pt,
+                            y_pt=tag_obs.y_pt,
+                            confidence=confidence,
+                            primary_method="pdf-text-pattern",
+                        )
+                        candidates[key] = candidate
+                    candidate.merge_source(
+                        element_id=header_obs.element_id,
+                        text=combined,
+                        symbol_name=None,
+                        x_pt=tag_obs.x_pt,
+                        y_pt=tag_obs.y_pt,
+                        confidence=confidence,
+                        provenance=source,
+                        method="pdf-text-pattern",
+                    )
 
         _attach_stacked_equipment_ratings(candidates, texts, document)
 

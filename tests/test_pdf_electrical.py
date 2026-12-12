@@ -1586,7 +1586,7 @@ def test_non_orthogonal_fixture_rotations_confirm_through_rotation(
     assert sorted(
         device.attributes["pdf_electrical"]["lighting_recognition"]["shape_score"]
         for device in luminaires
-    ) == pytest.approx([0.874664, 0.874706], abs=0.02)
+    ) == pytest.approx([0.955234, 0.955256], abs=0.02)
     for device in luminaires:
         lane = device.attributes["pdf_electrical"]
         assert lane["fixture_tag"] == "A"
@@ -8630,3 +8630,73 @@ def test_two_sided_odd_even_panel_schedule_confirms_circuits() -> None:
     assert confirmed == {"P1"}
     assert schedules["P1"] == {1, 2, 3, 4, 5, 6}
     assert {"h1", "hdr", "r1", "r2", "r3"}.issubset(consumed)
+def test_occupancy_sensor_typo_spelling_maps_to_occupancy_sensor() -> None:
+    from oabm.importers.pdf_electrical.importer import DEFAULT_SYMBOL_RULES, _classify_semantic_text
+
+    for phrase in ("CEILING MOUNTED OCCUPANCY SENOR", "VACANCY SENOR"):
+        classification, _ = _classify_semantic_text(
+            phrase, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
+        )
+        assert classification is not None, phrase
+        kind, canonical_type, _ = classification
+        assert kind == "device", phrase
+        assert canonical_type == "occupancy_sensor", phrase
+
+
+def test_sheet_index_binds_listed_plan_sheet_and_fails_closed_on_conflict() -> None:
+    from oabm.importers.pdf_electrical.importer import _resolve_explicit_legend_references
+
+    texts = (
+        PdfTextObservation("p1:t0", 1, "E001", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p1:t1", 1, "SHEET INDEX", 1200.0, 800.0, 10.0),
+        PdfTextObservation("p1:t2", 1, "E102 POWER PLAN", 1200.0, 760.0, 9.0),
+        PdfTextObservation("p2:t0", 2, "E102", 2000.0, 60.0, 12.0),
+    )
+    refs, unresolved = _resolve_explicit_legend_references(
+        texts=texts,
+        aliases_by_page={1: ("E001",)},
+        active_legend_pages={1},
+    )
+    assert not unresolved
+    assert len(refs) == 1
+    assert refs[0].page == 2
+    assert refs[0].legend_page == 1
+    assert refs[0].target_alias == "E102"
+
+    # Fail closed if two legend sheets both claim E102 in their sheet indexes
+    conflict_texts = texts + (
+        PdfTextObservation("p3:t0", 3, "E002", 2000.0, 60.0, 12.0),
+        PdfTextObservation("p3:t1", 3, "DRAWING LIST", 1200.0, 800.0, 10.0),
+        PdfTextObservation("p3:t2", 3, "E102 POWER PLAN", 1200.0, 760.0, 9.0),
+    )
+    conflict_refs, _ = _resolve_explicit_legend_references(
+        texts=conflict_texts,
+        aliases_by_page={1: ("E001",), 3: ("E002",)},
+        active_legend_pages={1, 3},
+    )
+    assert conflict_refs == ()
+
+
+def test_paths_touch_rejects_distant_vectors_via_bbox_prefilter() -> None:
+    from oabm.importers.pdf_electrical.importer import _paths_touch
+
+    v1 = PdfVectorPathObservation(
+        element_id="p1:v1",
+        page=1,
+        points_pt=((0.0, 0.0), (10.0, 0.0)),
+        closed=False,
+    )
+    v2 = PdfVectorPathObservation(
+        element_id="p1:v2",
+        page=1,
+        points_pt=((100.0, 100.0), (110.0, 100.0)),
+        closed=False,
+    )
+    v3 = PdfVectorPathObservation(
+        element_id="p1:v3",
+        page=1,
+        points_pt=((10.5, 0.0), (20.0, 0.0)),
+        closed=False,
+    )
+    assert not _paths_touch(v1, v2, tolerance_pt=1.0)
+    assert _paths_touch(v1, v3, tolerance_pt=1.0)

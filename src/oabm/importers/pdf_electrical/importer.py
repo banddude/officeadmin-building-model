@@ -21,7 +21,7 @@ _NON_ALNUM_DOT_DASH_RE = re.compile(r"[^A-Z0-9.\-]+")
 _NON_ALNUM_UPPER_RE = re.compile(r"[^A-Z0-9]+")
 _HAS_ALPHA_RE = re.compile(r"[A-Za-z]")
 _ELEC_SHEET_ALIAS_RE = re.compile(
-    r"(?:SHEET\s+)?(E(?:-\d{1,4}|\d{1,3}(?:\.\d{1,3})?))", re.IGNORECASE
+    r"(?:SHEET\s+)?(E(?:-\d{1,4}(?:\.\d{1,3})?|\d{1,3}(?:\.\d{1,3})?))", re.IGNORECASE
 )
 _TROFFER_RE = re.compile(r"\bTROFFER\b", re.IGNORECASE)
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
@@ -4003,9 +4003,43 @@ _LEGEND_REJECTED_HEADING_WORDS = frozenset(
     }
 )
 _LEGEND_SHEET_ID_RE = re.compile(
-    r"\bE(?:-\d{1,4}|\d{1,3}(?:\.\d{1,3})?)\b",
+    r"\bE(?:-\d{1,4}(?:\.\d{1,3})?|\d{1,3}(?:\.\d{1,3})?)\b",
     re.IGNORECASE,
 )
+_LEGEND_ONLY_SHEET_TITLE_RE = re.compile(
+    r"^\s*(?:ELECTRICAL\s+)?(?:SYMBOLS?\s+LIST|LEGEND\s+SHEET|"
+    r"SYMBOLS?\s+(?:AND|&)\s+(?:LEGEND|ABBREVIATIONS?|NOTES?)|"
+    r"LEGEND\s+(?:AND|&)\s+(?:ABBREVIATIONS?|GENERAL\s+NOTES?|NOTES?))\s*$",
+    re.IGNORECASE,
+)
+_PLAN_OR_DIAGRAM_SHEET_TITLE_RE = re.compile(
+    r"^\s*(?:(?:EXISTING|NEW|DEMOLITION|DEMO|ELECTRICAL|POWER|LIGHTING|FLOOR|ROOF|SITE|"
+    r"REFLECTED\s+CEILING|RCP|FIRE\s+ALARM|LOW\s+VOLTAGE|TELECOM|COMMUNICATIONS?|"
+    r"SINGLE[\s-]+LINE|ONE[\s-]+LINE|PANEL|EQUIPMENT|FIXTURE|LUMINAIRE|"
+    r"LEVEL\s+\S+|\d+(?:ST|ND|RD|TH)\s+FLOOR)\s+)+"
+    r"(?:PLAN|PLANS|DIAGRAM|RISER(?:\s+DIAGRAM)?|SCHEDULES?)(?:\s*\d+)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _legend_only_pages(
+    texts: Sequence[PdfTextObservation],
+    active_legend_pages: Iterable[int],
+) -> set[int]:
+    active = set(active_legend_pages)
+    if not active:
+        return set()
+    by_page: dict[int, list[str]] = {}
+    for obs in texts:
+        if obs.page in active:
+            by_page.setdefault(obs.page, []).append(" ".join(obs.text.split()))
+    result: set[int] = set()
+    for page, lines in by_page.items():
+        if any(_LEGEND_ONLY_SHEET_TITLE_RE.fullmatch(line) for line in lines) and not any(
+            _PLAN_OR_DIAGRAM_SHEET_TITLE_RE.fullmatch(line) for line in lines
+        ):
+            result.add(page)
+    return result
 _LEGEND_REFERENCE_PREFIX_RE = re.compile(
     r"^\s*(?:SEE|REFER(?:\s+TO)?|REFERENCE)\b",
     re.IGNORECASE,
@@ -12090,7 +12124,10 @@ def _recognize_legend_text_tokens(
     if not token_maps_by_page:
         return
 
+    legend_only_pages = _legend_only_pages(texts, token_maps_by_page.keys())
     for page in sorted(texts_by_page.keys()):
+        if page in legend_only_pages:
+            continue
         bmap: dict[str, tuple[str, str, PdfTextObservation, PdfTextObservation, str, _LegendReference | None]] = {}
         bconf: set[str] = set()
         for src_page, ref in [(page, None), *[(r.legend_page, r) for r in references_by_page.get(page, ())]]:
@@ -12808,7 +12845,10 @@ def _recognize_legend_shapes(
         )
         return non_single_line or entries
 
+    legend_only_pages = _legend_only_pages(texts, legend_entries_by_page.keys())
     for cluster in field_clusters:
+        if cluster.page in legend_only_pages:
+            continue
         legend_entry, match_diagnostics = _match_cluster_to_legend_entries(
             cluster,
             legend_entries_by_page.get(cluster.page, ()),

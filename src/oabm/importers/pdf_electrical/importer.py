@@ -3052,6 +3052,160 @@ def _segment_proper_intersection_params(
     return None
 
 
+
+
+def _disambiguate_parallel_homerun_annotations(
+    homerun_components: Sequence[Sequence[PdfVectorPathObservation]],
+    homerun_arrowheads: Sequence[PdfVectorPathObservation],
+    snap_tolerance_pt: float,
+    texts: Sequence[PdfTextObservation],
+    schedule_text_ids: set[str],
+    recognized_panels: set[str],
+    radius_pt: float,
+    rejected_branch_vector_ids: set[str],
+) -> dict[int, PdfTextObservation]:
+    """Resolve 1-to-1 arrowhead-to-annotation pairings for parallel homerun clusters.
+
+    When multiple parallel homeruns terminate near one another, the component
+    annotation radius can overlap adjacent labels, causing every run in the
+    bundle to look conflicted. Only when an overlap cluster has exact k-to-k
+    cardinality (2 <= k <= 7) and a unique minimum-total-arrowhead-distance
+    bijection with a clear margin over the runner-up do we assign each label
+    to its own run. Asymmetric clusters (1 run + 2 labels, or 2 runs + 1 label)
+    and symmetric ties are left untouched so downstream fail-closed diagnostics
+    still fire.
+    """
+    import itertools
+
+    arrows_by_page: dict[int, list[PdfVectorPathObservation]] = {}
+    for arrow in homerun_arrowheads:
+        arrows_by_page.setdefault(arrow.page, []).append(arrow)
+
+    active_comp_indices: list[int] = []
+    comp_arrows: dict[int, list[PdfVectorPathObservation]] = {}
+    for ci, component in enumerate(homerun_components):
+        if not component or rejected_branch_vector_ids.intersection(v.element_id for v in component):
+            continue
+        page_arrows = arrows_by_page.get(component[0].page, ())
+        arrows = [
+            arrow
+            for arrow in page_arrows
+            if any(
+                _arrowhead_touches_path(arrow, vec, tolerance_pt=snap_tolerance_pt)
+                for vec in component
+            )
+        ]
+        if not arrows:
+            continue
+        active_comp_indices.append(ci)
+        comp_arrows[ci] = arrows
+
+    if len(active_comp_indices) < 2:
+        return {}
+
+    explicit_by_page: dict[int, list[PdfTextObservation]] = {}
+    for obs in texts:
+        if obs.element_id in schedule_text_ids:
+            continue
+        if _is_explicit_circuit_annotation(obs.text, recognized_panels=recognized_panels):
+            explicit_by_page.setdefault(obs.page, []).append(obs)
+
+    comps_by_page: dict[int, list[int]] = {}
+    for ci in active_comp_indices:
+        comps_by_page.setdefault(homerun_components[ci][0].page, []).append(ci)
+
+    assigned: dict[int, PdfTextObservation] = {}
+    for page, page_comps in comps_by_page.items():
+        page_anns = explicit_by_page.get(page, [])
+        if len(page_comps) < 2 or len(page_anns) < 2:
+            continue
+
+        comp_to_anns: dict[int, set[int]] = {ci: set() for ci in page_comps}
+        ann_to_comps: dict[int, set[int]] = {ai: set() for ai in range(len(page_anns))}
+        for ci in page_comps:
+            comp = homerun_components[ci]
+            for ai, obs in enumerate(page_anns):
+                if _point_within_component_distance_pt(
+                    (obs.x_pt, obs.y_pt),
+                    comp,
+                    radius_pt,
+                ):
+                    comp_to_anns[ci].add(ai)
+                    ann_to_comps[ai].add(ci)
+
+        visited_comps: set[int] = set()
+        visited_anns: set[int] = set()
+        for start_ci in page_comps:
+            if start_ci in visited_comps or not comp_to_anns[start_ci]:
+                continue
+            cluster_comps: list[int] = []
+            cluster_anns: list[int] = []
+            queue_c = [start_ci]
+            visited_comps.add(start_ci)
+            while queue_c:
+                ci = queue_c.pop()
+                cluster_comps.append(ci)
+                for ai in comp_to_anns[ci]:
+                    if ai not in visited_anns:
+                        visited_anns.add(ai)
+                        cluster_anns.append(ai)
+                        for next_ci in ann_to_comps[ai]:
+                            if next_ci not in visited_comps:
+                                visited_comps.add(next_ci)
+                                queue_c.append(next_ci)
+
+            k = len(cluster_comps)
+            if k < 2 or k > 7 or len(cluster_anns) != k:
+                continue
+
+            # Precompute arrowhead distances for every (comp, ann) in the cluster.
+            cost_matrix: dict[tuple[int, int], float] = {}
+            for ci in cluster_comps:
+                arrows = comp_arrows[ci]
+                for ai in cluster_anns:
+                    obs = page_anns[ai]
+                    pt = (obs.x_pt, obs.y_pt)
+                    cost_matrix[(ci, ai)] = min(
+                        _point_segment_distance_pt(pt, s1, s2)
+                        for arrow in arrows
+                        for s1, s2 in _vector_segments(arrow)
+                    )
+
+            best_cost: float | None = None
+            second_cost: float | None = None
+            best_perm: tuple[int, ...] | None = None
+            for perm in itertools.permutations(cluster_anns):
+                valid = True
+                total = 0.0
+                for ci, ai in zip(cluster_comps, perm):
+                    if ai not in comp_to_anns[ci]:
+                        valid = False
+                        break
+                    c = cost_matrix[(ci, ai)]
+                    if c > radius_pt:
+                        valid = False
+                        break
+                    total += c
+                if not valid:
+                    continue
+                if best_cost is None or total < best_cost:
+                    second_cost = best_cost
+                    best_cost = total
+                    best_perm = perm
+                elif second_cost is None or total < second_cost:
+                    second_cost = total
+
+            if best_perm is None or best_cost is None:
+                continue
+            if second_cost is not None:
+                if (second_cost - best_cost) < 8.0 or best_cost > second_cost * 0.85:
+                    continue
+            for ci, ai in zip(cluster_comps, best_perm):
+                assigned[ci] = page_anns[ai]
+
+    return assigned
+
+
 def _detect_conductor_tick_mark_ids(
     circuit_vectors: Sequence[PdfVectorPathObservation],
 ) -> set[str]:
@@ -15178,26 +15332,41 @@ class ElectricalPdfImporter:
         # many components each annotation is in range of first, so an
         # annotation claimed by more than one fails closed as ambiguous instead
         # of silently attaching every run it happens to sit near.
+        parallel_homerun_assignments = _disambiguate_parallel_homerun_annotations(
+            homerun_components,
+            homerun_arrowheads,
+            snap_tolerance_pt,
+            texts,
+            schedule_text_ids,
+            set(recognized_panels),
+            self.topology_annotation_radius_pt,
+            rejected_branch_vector_ids,
+        )
         annotation_claim_counts: Counter[str] = Counter()
-        for component in homerun_components:
+        for comp_index, component in enumerate(homerun_components):
             has_annotation = False
-            for observation in texts:
-                if (
-                    observation.page != component[0].page
-                    or observation.element_id in schedule_text_ids
-                    or not _is_explicit_circuit_annotation(
-                        observation.text,
-                        recognized_panels=recognized_panels,
-                    )
-                ):
-                    continue
-                if _point_within_component_distance_pt(
-                    (observation.x_pt, observation.y_pt),
-                    component,
-                    self.topology_annotation_radius_pt,
-                ):
-                    annotation_claim_counts[observation.element_id] += 1
-                    has_annotation = True
+            if comp_index in parallel_homerun_assignments:
+                assigned_obs = parallel_homerun_assignments[comp_index]
+                annotation_claim_counts[assigned_obs.element_id] += 1
+                has_annotation = True
+            else:
+                for observation in texts:
+                    if (
+                        observation.page != component[0].page
+                        or observation.element_id in schedule_text_ids
+                        or not _is_explicit_circuit_annotation(
+                            observation.text,
+                            recognized_panels=recognized_panels,
+                        )
+                    ):
+                        continue
+                    if _point_within_component_distance_pt(
+                        (observation.x_pt, observation.y_pt),
+                        component,
+                        self.topology_annotation_radius_pt,
+                    ):
+                        annotation_claim_counts[observation.element_id] += 1
+                        has_annotation = True
             if architecture_document is not None and not has_annotation:
                 # Eligibility only excludes supported geometry conflicts. A
                 # positive wall claim elsewhere does not resolve this run's
@@ -15214,7 +15383,7 @@ class ElectricalPdfImporter:
                     ):
                         unresolved_branch_load_ids.add(entity.id)
 
-        for component in homerun_components:
+        for comp_index, component in enumerate(homerun_components):
             page = component[0].page
             if rejected_branch_vector_ids.intersection(v.element_id for v in component):
                 continue
@@ -15317,17 +15486,20 @@ class ElectricalPdfImporter:
                     }
                 )
                 continue
-            nearby_annotations = [
-                observation
-                for observation in texts
-                if observation.page == page
-                and observation.element_id not in schedule_text_ids
-                and _point_within_component_distance_pt(
-                    (observation.x_pt, observation.y_pt),
-                    component,
-                    self.topology_annotation_radius_pt,
-                )
-            ]
+            if comp_index in parallel_homerun_assignments:
+                nearby_annotations = [parallel_homerun_assignments[comp_index]]
+            else:
+                nearby_annotations = [
+                    observation
+                    for observation in texts
+                    if observation.page == page
+                    and observation.element_id not in schedule_text_ids
+                    and _point_within_component_distance_pt(
+                        (observation.x_pt, observation.y_pt),
+                        component,
+                        self.topology_annotation_radius_pt,
+                    )
+                ]
             parsed = [
                 (
                     observation,

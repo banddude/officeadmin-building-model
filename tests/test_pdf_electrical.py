@@ -9119,3 +9119,63 @@ def test_white_wipeout_mask_does_not_break_homerun_isolation(
     assert not [
         item for item in pe["unresolved_circuits"] if item["reason"] == "branch_run_not_isolated"
     ]
+
+
+def test_parallel_homerun_bundle_disambiguates_one_to_one_by_arrowhead(
+    tmp_path: Path,
+) -> None:
+    """Closely spaced parallel homeruns with distinct labels resolve 1-to-1."""
+    model = _circuit_probe_model(
+        tmp_path / "parallel-homerun-bundle.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (RECEPT1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"180 450 m 288 450 l S\n"
+        b"288 447.5 m 300 450 l S\n"
+        b"288 452.5 m 300 450 l S\n"
+        b"288 447.5 m 288 452.5 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 295 456 Tm (LP1-1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 422 Tm (RECEPT2) Tj ET\n"
+        b"175 405 10 10 re S\n"
+        b"180 410 m 288 410 l S\n"
+        b"288 407.5 m 300 410 l S\n"
+        b"288 412.5 m 300 410 l S\n"
+        b"288 407.5 m 288 412.5 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 295 416 Tm (LP1-3) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (1 RECEPTACLE LOAD) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 495 Tm (3 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:parallel-homerun-bundle",
+    )
+
+    assert sorted(circuit.circuit_number for circuit in model.circuits) == ["1", "3"]
+
+
+def test_parallel_homerun_symmetric_tie_fails_closed(
+    tmp_path: Path,
+) -> None:
+    """Two parallel homeruns with equidistant midpoint labels stay unresolved."""
+    model = _circuit_probe_model(
+        tmp_path / "parallel-homerun-tie.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (RECEPT1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"180 450 m 288 450 l S\n"
+        b"288 447.5 m 300 450 l S\n"
+        b"288 452.5 m 300 450 l S\n"
+        b"288 447.5 m 288 452.5 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 422 Tm (RECEPT2) Tj ET\n"
+        b"175 405 10 10 re S\n"
+        b"180 410 m 288 410 l S\n"
+        b"288 407.5 m 300 410 l S\n"
+        b"288 412.5 m 300 410 l S\n"
+        b"288 407.5 m 288 412.5 l S\n"
+        b"BT /F1 8 Tf 1 0 0 1 295 430 Tm (LP1-1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 305 430 Tm (LP1-3) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (1 RECEPTACLE LOAD) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 495 Tm (3 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:parallel-homerun-tie",
+    )
+
+    assert model.circuits == ()

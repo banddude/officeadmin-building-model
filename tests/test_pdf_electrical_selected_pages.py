@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LEGEND_REFERENCE_PDF = ROOT / "fixtures/pdf_electrical/separate-sheet-explicit-legend-reference.pdf"
 # Canonical JSON fingerprint produced by the pre-change current-main commit
 # a38a6713e3885a66f12d06ecf5323d1228ee1544 with the legacy all-pages API.
-LEGACY_REFERENCE_MODEL_SHA256 = "3301d1624ea80f852c19c2bb2802eb5bc9f017f3970d91bafe81fefc4b92ae6c"
+LEGACY_REFERENCE_MODEL_SHA256 = "2ebd75c2cdcfc83d71225e18a9bf61e72b091c5c0331b37689941b5d8c1e6398"
 
 
 def _write_27_page_source(path: Path, *, field_pages: tuple[int, ...] = (14, 16, 18)) -> None:
@@ -211,14 +211,12 @@ def test_unselected_page_remains_legend_context_for_selected_devices():
         for device in selected.electrical_devices
         for provenance in device.provenance
     )
+    # Sheet identifier E-001 on page 1 is no longer falsely parsed as a homerun tag.
     out_of_scope_diagnostics = [
         item for item in selected.attributes["pdf_electrical"]["unresolved_circuits"]
         if item["page"] == 1
     ]
-    assert out_of_scope_diagnostics
-    assert all(item["page_scope"] == "excluded-source-context" for item in out_of_scope_diagnostics)
-    assert all(item["selection_exclusion_reason"] == "legend reference context only; not a field-placement page"
-               for item in out_of_scope_diagnostics)
+    assert out_of_scope_diagnostics == []
     validate_model(selected)
 
 

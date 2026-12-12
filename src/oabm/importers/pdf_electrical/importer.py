@@ -2061,8 +2061,51 @@ _GENERIC_DEVICE_TAGS: frozenset[str] = frozenset(
 
 _CIRCUIT_RE = re.compile(r"(?<!-)\b(?:CKT|CIRCUIT)\s*#?\s*(?P<number>(?=[A-Z0-9.-]*\d)[A-Z0-9.-]+)\b", re.IGNORECASE)
 _HOMERUN_TAG_RE = re.compile(
-    r"(?<![A-Z0-9_.-])(?P<panel>(?:[A-Z][A-Z0-9_.]*?|\d+[A-Z][A-Z0-9_.]*?))\s*-\s*(?P<circuits>\d+(?:\s*,\s*\d+)*)\b",
+    r"(?<![A-Z0-9_.-])(?P<panel>(?:[A-Z][A-Z0-9_.]*?|\d+[A-Z][A-Z0-9_.]*?))\s*-\s*(?P<circuits>\d+(?:\s*,\s*\d+)*)\b(?!\.\d)",
     re.IGNORECASE,
+)
+_NON_PANEL_PROSE_WORDS = frozenset(
+    {
+        "AREA",
+        "BUILDING",
+        "CLASS",
+        "CODE",
+        "COVID",
+        "DATE",
+        "DETAIL",
+        "FIG",
+        "FLOOR",
+        "GRADE",
+        "GROUP",
+        "ITEM",
+        "LEVEL",
+        "LINE",
+        "MODEL",
+        "NOTE",
+        "NOTES",
+        "OCCUPANCY",
+        "PAGE",
+        "PART",
+        "PHASE",
+        "REV",
+        "REVISION",
+        "ROOM",
+        "SCALE",
+        "SECTION",
+        "SERIES",
+        "SHEET",
+        "SPEC",
+        "STAGE",
+        "STEP",
+        "STORIES",
+        "STORY",
+        "STYLE",
+        "SUITE",
+        "TABLE",
+        "TOTAL",
+        "TYPE",
+        "ZONE",
+    }
 )
 # A circuit list continues past the parsed group when a list separator
 # follows it: a comma, a slash or ampersand (``LP-1/3``, ``LP-1&3``, common for
@@ -2440,13 +2483,22 @@ def _is_explicit_circuit_annotation(
     match = _HOMERUN_TAG_RE.search(text)
     if match is None:
         return False
-    if _normalize_tag(match.group("panel")) in recognized_panels:
+    panel_tag = _normalize_tag(match.group("panel"))
+    if panel_tag in recognized_panels:
         # A recognized panelboard by that name is real corroborating evidence.
         # Whether this particular text is an annotation or a device's own label
         # is decided per resolution site by the self-reference rule, not here:
         # rejecting every device-shaped text outright would make a genuine
         # `REC-1` annotation on a sheet with a panel named `REC` unresolvable.
         return True
+    cleaned = " ".join(text.split())
+    if len(cleaned) > 36 or len(cleaned.split()) > 3:
+        return False
+    if panel_tag in _NON_PANEL_PROSE_WORDS:
+        return False
+    circuit_tokens = [item.strip() for item in match.group("circuits").split(",")]
+    if any(len(tok) > 3 or (len(tok) > 1 and tok.startswith("0")) for tok in circuit_tokens):
+        return False
     return not _text_entity_hits(text)
 
 

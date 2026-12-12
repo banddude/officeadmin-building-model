@@ -289,3 +289,44 @@ def test_concatenated_homerun_tags_fail_closed_on_conflict_or_malformed_list() -
         schedule_circuits={},
         confirmed_schedules=set(),
     ) == ("2LP1", (3,), "panel_id_not_recognized")
+
+
+def test_homerun_annotation_rejects_decimal_sheet_numbers_prose_and_model_ids() -> None:
+    """Sheet numbers, prose notes, non-panel nouns, and 4-digit/zero-padded IDs are not homeruns."""
+    from oabm.importers.pdf_electrical.importer import _is_explicit_circuit_annotation
+
+    panels = {"LP1"}
+
+    for non_homerun in (
+        "E-1.1",
+        "M-2.1",
+        "SEE SHEET E-1.1 FOR DETAILS",
+        "STORIES - 1",
+        "OCCUPANCY - B",
+        "BUILDING - 2",
+        "PHASE - 3",
+        "K-3427",
+        "REF-00123",
+        "VERIFY ALL EXISTING LOADS FOR UNIT A-1 AND PROTECT AS REQUIRED",
+    ):
+        assert not _is_explicit_circuit_annotation(non_homerun, recognized_panels=panels), non_homerun
+
+
+def test_homerun_annotation_retains_valid_unrecognized_and_recognized_panel_tags() -> None:
+    """Plausible panel-circuit tags still classify as explicit annotations (and fail closed if unknown)."""
+    from oabm.importers.pdf_electrical.importer import (
+        _is_explicit_circuit_annotation,
+        _parse_explicit_circuit_tag,
+    )
+
+    panels = {"LP1"}
+
+    for valid in ("LP1-1", "LP1-1,3", "ZZ-1", "2LP1-3", "HV2-12"):
+        assert _is_explicit_circuit_annotation(valid, recognized_panels=panels), valid
+
+    assert _parse_explicit_circuit_tag(
+        "ZZ-1",
+        recognized_panels=panels,
+        schedule_circuits={},
+        confirmed_schedules=set(),
+    ) == ("ZZ", (1,), "panel_id_not_recognized")

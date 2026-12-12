@@ -9614,3 +9614,31 @@ def test_unmatched_shx_square_annotation_text_remains_equipment_evidence() -> No
     assert "p1:annotation:0001" not in unresolved_ids
     assert "p1:annotation:0002" not in unresolved_ids
     assert "p1:annotation:0003" in unresolved_ids
+
+
+def test_cad_shx_prose_note_annotation_is_not_classified_as_equipment() -> None:
+    note_text = (
+        "1. INSTALLER MUST CONFIRM ALL RETAINED FEEDERS FOR THE MAIN "
+        "SWITCHBOARD AND SHIELD GEAR THROUGHOUT PHASE TWO BUILD."
+    )
+    document = PdfElectricalDocument(
+        source_id="pdf:shx-prose-note",
+        page_count=1,
+        texts=(
+            PdfTextObservation("p1:annotation:0043:text", 1, note_text, 400.0, 400.0),
+        ),
+        symbols=(
+            PdfSymbolObservation(
+                element_id="p1:annotation:0043",
+                page=1,
+                name="SHXNOTE",
+                x_pt=400.0,
+                y_pt=400.0,
+                source_kind="annotation:square",
+                metadata={"contents": note_text, "cad_shx_text": True},
+            ),
+        ),
+    )
+
+    model = ElectricalPdfImporter().import_document(document)
+    assert model.electrical_equipment == ()

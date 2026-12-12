@@ -8700,3 +8700,132 @@ def test_paths_touch_rejects_distant_vectors_via_bbox_prefilter() -> None:
     )
     assert not _paths_touch(v1, v2, tolerance_pt=1.0)
     assert _paths_touch(v1, v3, tolerance_pt=1.0)
+
+
+def test_cross_sheet_text_symbol_and_abbreviations_recognition() -> None:
+    from oabm.importers.pdf_electrical import import_document
+
+    doc = PdfElectricalDocument(
+        source_id="synthetic_text_symbols.pdf",
+        page_count=2,
+        texts=(
+            # Page 1: Legend & Abbreviations sheet
+            PdfTextObservation("p1:t0", 1, "E001", 900.0, 40.0, 12.0),
+            PdfTextObservation("p1:t1", 1, "ELECTRICAL SYMBOL LEGEND", 100.0, 700.0, 10.0),
+            PdfTextObservation("p1:t2", 1, "S", 110.0, 660.0, 9.0),
+            PdfTextObservation("p1:t3", 1, "SINGLE POLE TOGGLE SWITCH", 160.0, 660.0, 9.0),
+            PdfTextObservation("p1:t4", 1, "DUPLEX RECEPTACLE", 160.0, 630.0, 9.0),
+            PdfTextObservation("p1:t5", 1, "ABBREVIATIONS:", 100.0, 520.0, 10.0),
+            PdfTextObservation("p1:t6", 1, "OCC", 420.0, 460.0, 9.0),
+            PdfTextObservation("p1:t7", 1, "OCCUPANCY SENSOR", 480.0, 460.0, 9.0),
+            PdfTextObservation("p1:t8", 1, "GFCI", 420.0, 440.0, 9.0),
+            PdfTextObservation("p1:t9", 1, "GFCI PROTECTED RECEPTACLE", 480.0, 440.0, 9.0),
+            PdfTextObservation("p1:t10", 1, "SHEET INDEX", 650.0, 700.0, 10.0),
+            PdfTextObservation("p1:t11", 1, "E201 FLOOR PLAN", 650.0, 670.0, 9.0),
+            # Page 2: Plan sheet
+            PdfTextObservation("p2:t0", 2, "E201", 900.0, 40.0, 12.0),
+            PdfTextObservation("p2:t1", 2, "S", 200.0, 300.0, 9.0),
+            PdfTextObservation("p2:t2", 2, "S", 300.0, 300.0, 9.0),
+            PdfTextObservation("p2:t3", 2, "3", 306.0, 300.0, 7.0),
+            PdfTextObservation("p2:t4", 2, "OCC", 400.0, 350.0, 9.0),
+            PdfTextObservation("p2:t5", 2, "GFCI", 450.0, 350.0, 9.0),
+        ),
+        vectors=(
+            # Legend vector symbol for DUPLEX RECEPTACLE so legend region is built
+            PdfVectorPathObservation(
+                element_id="p1:v0",
+                page=1,
+                points_pt=((105.0, 625.0), (115.0, 625.0), (115.0, 635.0), (105.0, 635.0), (105.0, 625.0)),
+                closed=True,
+            ),
+        ),
+    )
+    model = import_document(doc)
+    switches = [d for d in model.electrical_devices if d.device_type == "switch"]
+    occ = [d for d in model.electrical_devices if d.device_type == "occupancy_sensor"]
+    assert len(switches) == 2
+    assert len(occ) == 1
+    # Ensure no legend-page false detections on page 1
+    assert all(max(p.page for p in d.provenance if p.page is not None) == 2 for d in switches + occ)
+    # GFCI modifier must not create a standalone receptacle
+    assert [d for d in model.electrical_devices if d.device_type == "receptacle_duplex"] == []
+
+
+def test_principal_axis_aspect_ratio_guard_rejects_elongated_strip_vs_square() -> None:
+    import math
+    from oabm.importers.pdf_electrical.importer import _cluster_match_score, _cluster_small_vector_glyphs
+
+    sq = PdfVectorPathObservation(
+        element_id="p1:sq",
+        page=1,
+        points_pt=((0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0), (0.0, 0.0)),
+        closed=True,
+    )
+    # 45-degree rotated 24x4 elongated strip (same axis-aligned bbox ~20x20, very different principal aspect ratio)
+    c, s = math.cos(math.radians(45.0)), math.sin(math.radians(45.0))
+    rect_pts = [(-12.0, -2.0), (12.0, -2.0), (12.0, 2.0), (-12.0, 2.0), (-12.0, -2.0)]
+    rot_pts = tuple((x * c - y * s + 100.0, x * s + y * c + 100.0) for x, y in rect_pts)
+    strip = PdfVectorPathObservation(
+        element_id="p1:strip",
+        page=1,
+        points_pt=rot_pts,
+        closed=True,
+    )
+    clusters = _cluster_small_vector_glyphs([sq, strip])
+    assert len(clusters) == 2
+    assert _cluster_match_score(clusters[0], clusters[1]) == 0.0
+
+
+def test_lighting_plan_rotated_troffer_pattern_recognition_and_gate() -> None:
+    import math
+    from oabm.importers.pdf_electrical import import_document
+
+    def _make_troffer_vectors(page: int, centers: list[tuple[float, float]]) -> tuple[PdfVectorPathObservation, ...]:
+        rad = math.radians(135.0)
+        ca, sa = math.cos(rad), math.sin(rad)
+        nx, ny = -sa, ca
+        vecs: list[PdfVectorPathObservation] = []
+        idx = 0
+        for cx, cy in centers:
+            for offset in (-13.5, -12.5, -11.5, -2.0, 2.0, 11.5, 12.5, 13.5):
+                x0 = cx - 27.0 * ca + offset * nx
+                y0 = cy - 27.0 * sa + offset * ny
+                x1 = cx + 27.0 * ca + offset * nx
+                y1 = cy + 27.0 * sa + offset * ny
+                vecs.append(
+                    PdfVectorPathObservation(
+                        element_id=f"p{page}:v{idx}",
+                        page=page,
+                        points_pt=((x0, y0), (x1, y1)),
+                        closed=False,
+                        metadata={"stroke_gray": 0.0, "paint_operator": "S"},
+                    )
+                )
+                idx += 1
+        return tuple(vecs)
+
+    centers = [(200.0 + i * 100.0, 300.0) for i in range(5)]
+    lighting_doc = PdfElectricalDocument(
+        source_id="synthetic_lighting_troffers.pdf",
+        page_count=1,
+        texts=(
+            PdfTextObservation("p1:t0", 1, "LIGHTING CEILING PLAN", 400.0, 50.0, 12.0),
+            PdfTextObservation("p1:t1", 1, "PROVIDE 2X4 TROFFER FIXTURE PER PLAN", 750.0, 600.0, 8.0),
+        ),
+        vectors=_make_troffer_vectors(1, centers),
+    )
+    lighting_model = import_document(lighting_doc)
+    luminaires = [d for d in lighting_model.electrical_devices if d.device_type == "luminaire"]
+    assert len(luminaires) == 5
+
+    # Same geometry on a non-lighting power plan without troffer notes must not trigger
+    power_doc = PdfElectricalDocument(
+        source_id="synthetic_power_no_troffers.pdf",
+        page_count=1,
+        texts=(
+            PdfTextObservation("p1:t0", 1, "POWER PLAN", 400.0, 50.0, 12.0),
+        ),
+        vectors=_make_troffer_vectors(1, centers),
+    )
+    power_model = import_document(power_doc)
+    assert [d for d in power_model.electrical_devices if d.device_type == "luminaire"] == []

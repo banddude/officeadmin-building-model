@@ -4238,6 +4238,18 @@ def _cluster_match_score(
         return 1.0
 
     prototype_cloud = _resampled_point_cloud(prototype)
+    cluster_cloud_0 = _resampled_point_cloud(cluster)
+    p_aligned = _principal_axis_aligned_cloud(prototype_cloud)
+    c_aligned = _principal_axis_aligned_cloud(cluster_cloud_0)
+    if p_aligned is not None and c_aligned is not None:
+        p_xs = [pt[0] for pt in p_aligned]; p_ys = [pt[1] for pt in p_aligned]
+        c_xs = [pt[0] for pt in c_aligned]; c_ys = [pt[1] for pt in c_aligned]
+        p_sx, p_sy = max(p_xs) - min(p_xs), max(p_ys) - min(p_ys)
+        c_sx, c_sy = max(c_xs) - min(c_xs), max(c_ys) - min(c_ys)
+        p_ar = min(p_sx, p_sy) / max(max(p_sx, p_sy), 1e-9)
+        c_ar = min(c_sx, c_sy) / max(max(c_sx, c_sy), 1e-9)
+        if min(p_ar, c_ar) < 0.35 and max(p_ar, c_ar) / max(min(p_ar, c_ar), 0.05) > 2.6:
+            return 0.0
     distance = min(
         _point_cloud_distance(
             _resampled_point_cloud(
@@ -10887,6 +10899,369 @@ def _oversized_legend_samples(
     return tuple(found[key] for key in sorted(found))
 
 
+
+_TEXT_SYMBOL_LEGEND_ALLOWED_TYPES: frozenset[str] = frozenset(
+    {"switch", "occupancy_sensor", "vacancy_sensor", "exit_sign", "smoke_detector"}
+)
+_ABBREVIATION_STANDALONE_DEVICE_TYPES: frozenset[str] = frozenset(
+    {"occupancy_sensor", "vacancy_sensor", "exit_sign", "smoke_detector"}
+)
+_TEXT_SYMBOL_TOKEN_RE = re.compile(r"^[A-Z][A-Z0-9]{0,4}$")
+_SWITCH_MODIFIER_TOKEN_RE = re.compile(r"^[234DKW]$")
+_ABBREVIATIONS_HEADING_RE = re.compile(r"\bABBREVIATIONS\b", re.IGNORECASE)
+_LIGHTING_PLAN_HEADING_RE = re.compile(
+    r"\bLIGHTING\b.*\bPLAN\b|\bLIGHTING\s+CEILING\b", re.IGNORECASE
+)
+_LAYIN_TROFFER_NOTE_RE = re.compile(
+    r"\b(?:LAY[\s-]*IN|TROFFER)\b.*\bFIXTURE\b|\bCEILING\s+FIXTURE\b.*\b(?:SUSPENDED\s+CEILING|CEILING\s+GRID)\b",
+    re.IGNORECASE,
+)
+
+
+def _recognize_legend_text_tokens(
+    document: PdfElectricalDocument,
+    *,
+    texts: Sequence[PdfTextObservation],
+    rules: Sequence[SymbolRule],
+    ambiguity_margin: float,
+    regions: Sequence[_LegendRegion],
+    references_by_page: dict[int, list[_LegendReference]],
+    legend_boxes: dict[int, tuple[float, float, float, float]],
+    legend_text_ids: set[str],
+    candidates: dict[str, _EntityCandidate],
+) -> None:
+    texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for obs in texts:
+        texts_by_page.setdefault(obs.page, []).append(obs)
+    token_maps_by_page: dict[int, dict[str, tuple[str, str, PdfTextObservation, PdfTextObservation, str]]] = {}
+    conflicts_by_page: dict[int, set[str]] = {}
+    skip_text_ids: set[str] = set(legend_text_ids)
+    region_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+
+    def _register(page: int, token: str, ekind: str, ctype: str, lobs: PdfTextObservation, tobs: PdfTextObservation, method: str) -> None:
+        skip_text_ids.add(lobs.element_id)
+        skip_text_ids.add(tobs.element_id)
+        tok = token.strip().upper()
+        if not tok or not _TEXT_SYMBOL_TOKEN_RE.match(tok) or tok in conflicts_by_page.get(page, set()):
+            return
+        pmap = token_maps_by_page.setdefault(page, {})
+        prev = pmap.get(tok)
+        if prev is not None:
+            if (prev[0], prev[1]) != (ekind, ctype):
+                pmap.pop(tok, None)
+                conflicts_by_page.setdefault(page, set()).add(tok)
+            return
+        pmap[tok] = (ekind, ctype, lobs, tobs, method)
+
+    for region in regions:
+        page_texts = texts_by_page.get(region.page, [])
+        if region.table_bbox_pt is not None:
+            rx0, ry0, rx1, ry1 = region.table_bbox_pt
+        else:
+            xs: list[float] = []
+            ys: list[float] = []
+            for row in region.rows:
+                bx0, by0, bx1, by1 = row.cluster.bbox_pt
+                xs.extend((bx0, bx1, row.label.x_pt))
+                ys.extend((by0, by1, row.label.y_pt))
+            if region.heading is not None:
+                xs.append(region.heading.x_pt)
+                ys.append(region.heading.y_pt)
+            if not xs or not ys:
+                continue
+            rx0, ry0, rx1, ry1 = min(xs), min(ys), max(xs), max(ys)
+        region_boxes_by_page.setdefault(region.page, []).append((rx0, ry0, rx1, ry1))
+        for desc_obs in page_texts:
+            if not (rx0 - 20.0 <= desc_obs.x_pt <= rx1 + 40.0 and ry0 - 15.0 <= desc_obs.y_pt <= ry1 + 15.0):
+                continue
+            if len(desc_obs.text.strip()) < 6:
+                continue
+            classified, _ = _classify_semantic_text(desc_obs.text, rules, ambiguity_margin=ambiguity_margin)
+            if classified is None:
+                continue
+            ekind, ctype, _ = classified
+            if ctype not in _TEXT_SYMBOL_LEGEND_ALLOWED_TYPES:
+                continue
+            left_toks = [
+                t for t in page_texts
+                if t.element_id != desc_obs.element_id
+                and _TEXT_SYMBOL_TOKEN_RE.match(t.text.strip().upper())
+                and 6.0 <= desc_obs.x_pt - t.x_pt <= 140.0
+                and abs(t.y_pt - desc_obs.y_pt) <= 10.0
+            ]
+            if not left_toks:
+                continue
+            left_toks.sort(key=lambda t: (t.x_pt, abs(t.y_pt - desc_obs.y_pt)))
+            ptok = left_toks[0]
+            tstr = ptok.text.strip().upper()
+            if len(tstr) == 1 and ctype != "switch":
+                continue
+            _register(region.page, tstr, ekind, ctype, desc_obs, ptok, "pdf-legend-text-symbol-match")
+
+    for lpage in sorted(set(legend_boxes.keys()) | {r.page for r in regions}):
+        page_texts = texts_by_page.get(lpage, [])
+        abbr_hdrs = [t for t in page_texts if _ABBREVIATIONS_HEADING_RE.search(t.text)]
+        for hdr in abbr_hdrs:
+            for tobs in page_texts:
+                tstr = tobs.text.strip().upper()
+                if len(tstr) < 2 or not _TEXT_SYMBOL_TOKEN_RE.match(tstr):
+                    continue
+                if not (-40.0 <= tobs.x_pt - hdr.x_pt <= 700.0 and abs(tobs.y_pt - hdr.y_pt) <= 650.0):
+                    continue
+                rdescs = [
+                    d for d in page_texts
+                    if d.element_id != tobs.element_id
+                    and 10.0 <= d.x_pt - tobs.x_pt <= 200.0
+                    and abs(d.y_pt - tobs.y_pt) <= 8.0
+                    and len(d.text.strip()) >= 6
+                ]
+                if not rdescs:
+                    continue
+                rdescs.sort(key=lambda d: d.x_pt - tobs.x_pt)
+                dobs = rdescs[0]
+                classified, _ = _classify_semantic_text(dobs.text, rules, ambiguity_margin=ambiguity_margin)
+                if classified is None:
+                    continue
+                ekind, ctype, _ = classified
+                if ctype not in _ABBREVIATION_STANDALONE_DEVICE_TYPES:
+                    continue
+                _register(lpage, tstr, ekind, ctype, dobs, tobs, "pdf-legend-abbreviation-text-match")
+
+    if not token_maps_by_page:
+        return
+
+    for page in sorted(texts_by_page.keys()):
+        bmap: dict[str, tuple[str, str, PdfTextObservation, PdfTextObservation, str, _LegendReference | None]] = {}
+        bconf: set[str] = set()
+        for src_page, ref in [(page, None), *[(r.legend_page, r) for r in references_by_page.get(page, ())]]:
+            for tok, item in token_maps_by_page.get(src_page, {}).items():
+                if tok in bconf:
+                    continue
+                prev = bmap.get(tok)
+                if prev is not None and (prev[0], prev[1]) != (item[0], item[1]):
+                    bmap.pop(tok, None)
+                    bconf.add(tok)
+                elif prev is None:
+                    bmap[tok] = (*item, ref)
+        if not bmap:
+            continue
+        page_texts = texts_by_page[page]
+        lbox = legend_boxes.get(page)
+        pmax_x = max((t.x_pt for t in page_texts), default=0.0)
+        has_notes = any(
+            t.x_pt >= pmax_x * _NOTES_COLUMN_START_FRACTION
+            and any(k in t.text.upper() for k in ("KEYED NOTES", "GENERAL NOTES", "SHEET NOTES", "NOTES"))
+            for t in page_texts
+        )
+        notes_cut = pmax_x * _NOTES_COLUMN_START_FRACTION if has_notes and pmax_x > 400.0 else float("inf")
+        rboxes = region_boxes_by_page.get(page, ())
+        for obs in page_texts:
+            if obs.element_id in skip_text_ids or obs.x_pt >= notes_cut:
+                continue
+            if lbox is not None and (lbox[0] - 10.0 <= obs.x_pt <= lbox[2] + 10.0 and lbox[1] - 10.0 <= obs.y_pt <= lbox[3] + 10.0):
+                continue
+            if any(rb[0] - 40.0 <= obs.x_pt <= rb[2] + 20.0 and rb[1] - 15.0 <= obs.y_pt <= rb[3] + 15.0 for rb in rboxes):
+                continue
+            if (page in token_maps_by_page) and any(
+                d.element_id != obs.element_id
+                and 10.0 <= d.x_pt - obs.x_pt <= 180.0
+                and abs(d.y_pt - obs.y_pt) <= 8.0
+                and len(d.text.strip()) >= 8
+                for d in page_texts
+            ):
+                continue
+            tok = obs.text.strip().upper()
+            entry = bmap.get(tok)
+            if entry is None:
+                continue
+            ekind, ctype, lobs, _tobs, method, ref = entry
+            if len(tok) == 1:
+                if any(
+                    o.element_id != obs.element_id
+                    and abs(o.y_pt - obs.y_pt) <= 5.0
+                    and ((-18.0 <= o.x_pt - obs.x_pt < -1.0) or (1.0 < o.x_pt - obs.x_pt <= 18.0 and not _SWITCH_MODIFIER_TOKEN_RE.match(o.text.strip().upper())))
+                    for o in page_texts
+                ):
+                    continue
+            if any(
+                ex.page == page and ex.canonical_type == ctype and math.hypot(ex.x_pt - obs.x_pt, ex.y_pt - obs.y_pt) <= 14.0
+                for ex in candidates.values()
+            ):
+                continue
+            key = f"p{page}:text_symbol:{obs.element_id}"
+            conf = 0.85 if ref is not None else 0.90
+            cand = _EntityCandidate(
+                key=key, entity_kind=ekind, canonical_type=ctype, tag=None,
+                identity_key=f"text_symbol:p{page}:{obs.element_id}",
+                page=page, x_pt=obs.x_pt, y_pt=obs.y_pt, confidence=conf,
+                primary_method=method,
+                shape_recognition={
+                    "method": method,
+                    "legend_scope": "explicit-cross-sheet-reference" if ref is not None else "same-page-only",
+                    "legend_page": lobs.page, "legend_label": lobs.text, "legend_row_label": lobs.text,
+                    "legend_text_symbol": tok, "canonical_type": ctype, "source_element_ids": [obs.element_id],
+                },
+            )
+            cand.merge_source(
+                element_id=obs.element_id, text=obs.text, symbol_name=tok,
+                x_pt=obs.x_pt, y_pt=obs.y_pt, confidence=conf,
+                provenance=_provenance(document, element_id=obs.element_id, page=page, method=method, confidence=conf,
+                    attributes={"source_text": obs.text, "legend_page": lobs.page, "legend_row_label": lobs.text, "legend_text_symbol": tok, "canonical_type": ctype}),
+                method=method,
+            )
+            cand.provenance.append(_provenance(document, element_id=lobs.element_id, page=lobs.page, method="pdf-sheet-legend-type-label", confidence=conf,
+                attributes={"source_text": lobs.text, "legend_row_label": lobs.text, "legend_text_symbol": tok, "canonical_type": ctype}))
+            candidates[key] = cand
+
+
+def _recognize_lighting_plan_troffer_patterns(
+    document: PdfElectricalDocument,
+    *,
+    texts: Sequence[PdfTextObservation],
+    vectors: Sequence[PdfVectorPathObservation],
+    screened_vector_ids: set[str],
+    matched_vector_ids: set[str],
+    legend_boxes: dict[int, tuple[float, float, float, float]],
+    candidates: dict[str, _EntityCandidate],
+) -> None:
+    texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for obs in texts:
+        texts_by_page.setdefault(obs.page, []).append(obs)
+    vecs_by_page: dict[int, list[PdfVectorPathObservation]] = {}
+    for v in vectors:
+        if v.element_id in screened_vector_ids or v.element_id in matched_vector_ids:
+            continue
+        vecs_by_page.setdefault(v.page, []).append(v)
+
+    for page, page_texts in sorted(texts_by_page.items()):
+        if not any(_LIGHTING_PLAN_HEADING_RE.search(t.text) for t in page_texts):
+            continue
+        joined_notes = " ".join(t.text for t in page_texts)
+        if not _LAYIN_TROFFER_NOTE_RE.search(joined_notes):
+            continue
+        note_obs = next(
+            (t for t in page_texts if _LAYIN_TROFFER_NOTE_RE.search(t.text) or "FIXTURE" in t.text.upper()),
+            page_texts[0],
+        )
+        lbox = legend_boxes.get(page)
+        by_angle: dict[int, list[tuple[PdfVectorPathObservation, float, float, float, float]]] = {}
+        for v in vecs_by_page.get(page, ()):
+            if len(v.points_pt) != 2:
+                continue
+            (x0, y0), (x1, y1) = v.points_pt
+            length = math.hypot(x1 - x0, y1 - y0)
+            if not (28.0 <= length <= 75.0):
+                continue
+            cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+            if lbox is not None and (lbox[0] <= cx <= lbox[2] and lbox[1] <= cy <= lbox[3]):
+                continue
+            stroke_gray = v.metadata.get("stroke_gray")
+            if isinstance(stroke_gray, (int, float)) and stroke_gray >= 0.5:
+                continue
+            ang_rad = math.atan2(y1 - y0, x1 - x0) % math.pi
+            bucket = int(round(math.degrees(ang_rad) / 2.0)) % 90
+            bucket_rad = math.radians(bucket * 2.0)
+            ca, sa = math.cos(bucket_rad), math.sin(bucket_rad)
+            u0 = x0 * ca + y0 * sa
+            u1 = x1 * ca + y1 * sa
+            u_min, u_max = (u0, u1) if u0 <= u1 else (u1, u0)
+            w_val = -x0 * sa + y0 * ca
+            by_angle.setdefault(bucket, []).append((v, u_min, u_max, w_val, length))
+
+        raw_blocks: list[tuple[float, float, float, float, list[PdfVectorPathObservation]]] = []
+        for _bucket, segs in by_angle.items():
+            if len(segs) < 24:
+                continue
+            segs.sort(key=lambda item: (item[3], item[1]))
+            n = len(segs)
+            parent = list(range(n))
+
+            def _find(i: int) -> int:
+                while parent[i] != i:
+                    parent[i] = parent[parent[i]]
+                    i = parent[i]
+                return i
+
+            for i in range(n):
+                _vi, u0i, u1i, wi, _li = segs[i]
+                for j in range(i + 1, n):
+                    _vj, u0j, u1j, wj, _lj = segs[j]
+                    if wj - wi > 13.0:
+                        break
+                    if min(u1i, u1j) - max(u0i, u0j) >= 0.6 * min(u1i - u0i, u1j - u0j):
+                        ri, rj = _find(i), _find(j)
+                        if ri != rj:
+                            parent[rj] = ri
+
+            groups: dict[int, list[int]] = {}
+            for i in range(n):
+                groups.setdefault(_find(i), []).append(i)
+
+            for idxs in groups.values():
+                if len(idxs) < 6:
+                    continue
+                lens = sorted(segs[i][4] for i in idxs)
+                med_len = lens[len(lens) // 2]
+                if sum(1 for val in lens if abs(val - med_len) <= 0.15 * med_len) < 0.75 * len(lens):
+                    continue
+                along_span = max(segs[i][2] for i in idxs) - min(segs[i][1] for i in idxs)
+                perp_span = max(segs[i][3] for i in idxs) - min(segs[i][3] for i in idxs)
+                if not (28.0 <= along_span <= 78.0 and 10.0 <= perp_span <= 42.0):
+                    continue
+                if not (1.4 <= along_span / max(perp_span, 1e-6) <= 3.2):
+                    continue
+                vecs = [segs[i][0] for i in idxs]
+                xs = [pt[0] for v in vecs for pt in v.points_pt]
+                ys = [pt[1] for v in vecs for pt in v.points_pt]
+                raw_blocks.append((along_span, perp_span, 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys)), vecs))
+
+        if len(raw_blocks) < 4:
+            continue
+        size_bins: dict[tuple[int, int], list[tuple[float, float, float, float, list[PdfVectorPathObservation]]]] = {}
+        for blk in raw_blocks:
+            size_bins.setdefault((int(round(blk[0] / 4.0)), int(round(blk[1] / 4.0))), []).append(blk)
+        best_bin = max(size_bins.values(), key=len)
+        if len(best_bin) < 4:
+            continue
+        modal_a = sum(b[0] for b in best_bin) / len(best_bin)
+        modal_p = sum(b[1] for b in best_bin) / len(best_bin)
+        for _a, _p, cx, cy, vecs in raw_blocks:
+            if abs(_a - modal_a) > 0.22 * modal_a or abs(_p - modal_p) > 0.25 * modal_p:
+                continue
+            if any(
+                ex.page == page and ex.canonical_type == "luminaire" and math.hypot(ex.x_pt - cx, ex.y_pt - cy) <= 20.0
+                for ex in candidates.values()
+            ):
+                continue
+            first_id = vecs[0].element_id
+            key = f"p{page}:troffer_pattern:{first_id}"
+            conf = 0.82
+            cand = _EntityCandidate(
+                key=key, entity_kind="device", canonical_type="luminaire", tag=None,
+                identity_key=f"troffer_pattern:p{page}:{first_id}",
+                page=page, x_pt=cx, y_pt=cy, confidence=conf,
+                primary_method="pdf-lighting-plan-troffer-pattern",
+                shape_recognition={
+                    "method": "pdf-lighting-plan-troffer-pattern",
+                    "canonical_type": "luminaire",
+                    "legend_row_label": "LAY-IN CEILING FIXTURE",
+                    "source_element_ids": [v.element_id for v in vecs],
+                },
+            )
+            for v in vecs:
+                cand.merge_source(
+                    element_id=v.element_id, text=None, symbol_name=None,
+                    x_pt=cx, y_pt=cy, confidence=conf,
+                    provenance=_provenance(document, element_id=v.element_id, page=page,
+                        method="pdf-lighting-plan-troffer-pattern", confidence=conf,
+                        source_kind=v.source_kind, attributes={"canonical_type": "luminaire"}),
+                    method="pdf-lighting-plan-troffer-pattern",
+                )
+            cand.provenance.append(_provenance(document, element_id=note_obs.element_id, page=note_obs.page,
+                method="pdf-lighting-plan-troffer-note", confidence=conf, attributes={"source_text": note_obs.text}))
+            candidates[key] = cand
+            matched_vector_ids.update(v.element_id for v in vecs)
+
 def _recognize_legend_shapes(
     document: PdfElectricalDocument,
     *,
@@ -11727,6 +12102,27 @@ def _recognize_legend_shapes(
             )
         candidates[key] = candidate
         matched_vector_ids.update(cluster.source_element_ids)
+
+    _recognize_legend_text_tokens(
+        document,
+        texts=texts,
+        rules=rules,
+        ambiguity_margin=ambiguity_margin,
+        regions=regions,
+        references_by_page=references_by_page,
+        legend_boxes=legend_boxes,
+        legend_text_ids=legend_text_ids,
+        candidates=candidates,
+    )
+    _recognize_lighting_plan_troffer_patterns(
+        document,
+        texts=texts,
+        vectors=vectors,
+        screened_vector_ids=screened_vector_ids,
+        matched_vector_ids=matched_vector_ids,
+        legend_boxes=legend_boxes,
+        candidates=candidates,
+    )
 
     return (
         candidates,

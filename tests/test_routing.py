@@ -360,3 +360,72 @@ def test_checked_in_routing_fixtures_cover_normal_alternate_and_impossible():
     impossible = BuildingModel.load(fixture_dir / "impossible.json")
     with pytest.raises(NoRouteError, match="required corridors=constraint:required"):
         route_between_ports(impossible, "port:source", "port:load", "emt")
+
+
+def test_wall_surface_z_bounds_do_not_expand_by_wall_thickness():
+    from oabm.model import Level, Wall
+
+    level = Level(id="level:1", name="L1", elevation_m=0.0)
+    walls = tuple(
+        Wall(
+            id=f"wall:{i}",
+            level_id=level.id,
+            centerline=Polyline3D(points=(Point3(x=float(i), y=0.0, z=0.0), Point3(x=float(i), y=4.0, z=0.0))),
+            height_m=3.0,
+            thickness_m=0.10 + 0.05 * i,
+        )
+        for i in range(10)
+    )
+    model = replace(_base_model(), levels=(level,), walls=walls)
+    options = RoutingOptions()
+    geom = routing_router._collect_routing_geometry(model, "emt", 0.0105, options)
+    assert len(geom.surfaces) == 10
+    z_bounds = {(round(b.bounds.min_z, 6), round(b.bounds.max_z, 6)) for b in geom.surfaces}
+    assert len(z_bounds) == 1
+
+
+def test_many_walls_surface_routing_stays_fast_and_deterministic():
+    import time
+    from oabm.model import Level, Wall
+
+    level = Level(id="level:1", name="L1", elevation_m=0.0)
+    walls = []
+    for i in range(25):
+        walls.append(
+            Wall(
+                id=f"wall:v{i}",
+                level_id=level.id,
+                centerline=Polyline3D(points=(Point3(x=float(i * 2), y=0.0, z=0.0), Point3(x=float(i * 2), y=30.0, z=0.0))),
+                height_m=3.0,
+                thickness_m=0.12 + 0.01 * (i % 7),
+            )
+        )
+    for j in range(15):
+        walls.append(
+            Wall(
+                id=f"wall:h{j}",
+                level_id=level.id,
+                centerline=Polyline3D(points=(Point3(x=0.0, y=float(j * 2), z=0.0), Point3(x=48.0, y=float(j * 2), z=0.0))),
+                height_m=3.0,
+                thickness_m=0.14 + 0.01 * (j % 5),
+            )
+        )
+    model = replace(
+        _base_model(
+            start=Point3(x=1.0, y=1.0, z=1.5),
+            end=Point3(x=47.0, y=27.0, z=2.8),
+            start_direction=Vector3(x=0, y=0, z=1),
+            end_direction=Vector3(x=0, y=0, z=-1),
+        ),
+        levels=(level,),
+        walls=tuple(walls),
+    )
+    t0 = time.monotonic()
+    route1, fittings1 = route_between_ports(model, "port:source", "port:load", "emt")
+    elapsed = time.monotonic() - t0
+    route2, fittings2 = route_between_ports(model, "port:source", "port:load", "emt")
+    assert elapsed < 5.0
+    assert _points(route1) == _points(route2)
+    assert fittings1 == fittings2
+    assert _points(route1)[0] == (1.0, 1.0, 1.5)
+    assert _points(route1)[-1] == (47.0, 27.0, 2.8)

@@ -990,14 +990,15 @@ def _collect_routing_geometry(
         base_z = min(point.z for point in wall.centerline.points)
         if level is not None:
             base_z = min(base_z, level.elevation_m)
+        wall_xy_pad = wall.thickness_m / 2 + surface_pad
         wall_bounds = _Bounds(
-            base.min_x,
-            base.min_y,
-            base_z,
-            base.max_x,
-            base.max_y,
-            base_z + wall.height_m,
-        ).expanded(wall.thickness_m / 2 + surface_pad)
+            base.min_x - wall_xy_pad,
+            base.min_y - wall_xy_pad,
+            base_z - surface_pad,
+            base.max_x + wall_xy_pad,
+            base.max_y + wall_xy_pad,
+            base_z + wall.height_m + surface_pad,
+        )
         if wall.construction == WALL_CONSTRUCTION_GLAZED:
             # Conduit cannot be concealed in glazing: a glazed wall gets no
             # surface-pathway rule, only the soft glazed_wall_penalty.
@@ -2323,41 +2324,110 @@ def _candidate_coordinates(
     zs = {_canon(start.z, p), _canon(end.z, p)}
     escape = max(10 ** (-p + 2), 1e-6)
 
-    all_rules = (
+    # Exact optimal-path 3D detour envelope when there are no obstacles,
+    # glazed penalties, required corridors, or allowed-domain restrictions.
+    env: tuple[float, float, float, float, float, float] | None = None
+    if (
+        not geometry.hard_blockers
+        and not geometry.soft_blockers
+        and not geometry.glazed
+        and not geometry.required
+        and geometry.allowed_domain is None
+        and (options.max_bends is None or options.max_bends >= 4)
+    ):
+        dx = abs(start.x - end.x)
+        dy = abs(start.y - end.y)
+        dz = abs(start.z - end.z)
+        min_discount = 1.0
+        if geometry.preferred:
+            min_discount *= 1.0 - options.preferred_corridor_discount
+        if geometry.surfaces:
+            min_discount *= 1.0 - options.surface_path_discount
+        if geometry.bundle is not None:
+            min_discount *= min(1.0, geometry.bundle.factor)
+        min_horiz = max(0.0, min_discount)
+        min_vert = max(0.0, options.vertical_cost_factor * min_discount)
+        if min_horiz > _EPS and min_vert > _EPS:
+            upper = dx + dy + dz * options.vertical_cost_factor + 4.0 * options.bend_penalty_m
+            lower = (dx + dy) * min_horiz + dz * min_vert
+            slack_total = max(0.0, upper - lower) + 1e-6
+            slack_xy = slack_total / (2.0 * min_horiz)
+            slack_z = slack_total / (2.0 * min_vert)
+            env = (
+                min(start.x, end.x) - slack_xy,
+                max(start.x, end.x) + slack_xy,
+                min(start.y, end.y) - slack_xy,
+                max(start.y, end.y) + slack_xy,
+                min(start.z, end.z) - slack_z,
+                max(start.z, end.z) + slack_z,
+            )
+
+    obstacle_and_corridor_rules = (
         *geometry.hard_blockers,
         *geometry.soft_blockers,
         *geometry.required,
         *geometry.preferred,
-        *geometry.surfaces,
         *geometry.glazed,
     )
-    for rule in all_rules:
-        bounds = rule.bounds
-        if geometry.allowed_domain is not None and not any(
-            bounds.max_x >= volume.min_x and bounds.min_x <= volume.max_x
-            and bounds.max_y >= volume.min_y and bounds.min_y <= volume.max_y
-            and bounds.max_z >= volume.min_z and bounds.min_z <= volume.max_z
-            for volume in geometry.allowed_domain.volumes
-        ):
-            # Already-expanded rule bounds wholly outside the allowed union
-            # cannot influence a contained route. They remain in the geometry
-            # and receipts; only their irrelevant lattice planes are omitted.
-            continue
-        xs.update({_canon(bounds.min_x - escape, p), _canon(bounds.max_x + escape, p), _canon(bounds.center.x, p)})
-        ys.update({_canon(bounds.min_y - escape, p), _canon(bounds.max_y + escape, p), _canon(bounds.center.y, p)})
-        zs.update({_canon(bounds.min_z - escape, p), _canon(bounds.max_z + escape, p), _canon(bounds.center.z, p)})
-        if isinstance(rule.geometry, (Polyline3D, Polygon3D)):
-            for point in rule.geometry.points:
-                xs.add(_canon(point.x, p))
-                ys.add(_canon(point.y, p))
-                zs.add(_canon(point.z, p))
+    for is_surface, rules_seq in ((False, obstacle_and_corridor_rules), (True, geometry.surfaces)):
+        for rule in rules_seq:
+            bounds = rule.bounds
+            if env is not None and (
+                bounds.max_x < env[0] or bounds.min_x > env[1]
+                or bounds.max_y < env[2] or bounds.min_y > env[3]
+                or bounds.max_z < env[4] or bounds.min_z > env[5]
+            ):
+                continue
+            if geometry.allowed_domain is not None and not any(
+                bounds.max_x >= volume.min_x and bounds.min_x <= volume.max_x
+                and bounds.max_y >= volume.min_y and bounds.min_y <= volume.max_y
+                and bounds.max_z >= volume.min_z and bounds.min_z <= volume.max_z
+                for volume in geometry.allowed_domain.volumes
+            ):
+                # Already-expanded rule bounds wholly outside the allowed union
+                # cannot influence a contained route. They remain in the geometry
+                # and receipts; only their irrelevant lattice planes are omitted.
+                continue
+            if is_surface:
+                xs.add(_canon(bounds.center.x, p))
+                ys.add(_canon(bounds.center.y, p))
+                zs.add(_canon(bounds.center.z, p))
+            else:
+                xs.update({_canon(bounds.min_x - escape, p), _canon(bounds.max_x + escape, p), _canon(bounds.center.x, p)})
+                ys.update({_canon(bounds.min_y - escape, p), _canon(bounds.max_y + escape, p), _canon(bounds.center.y, p)})
+                zs.update({_canon(bounds.min_z - escape, p), _canon(bounds.max_z + escape, p), _canon(bounds.center.z, p)})
+            if isinstance(rule.geometry, (Polyline3D, Polygon3D)):
+                for point in rule.geometry.points:
+                    xs.add(_canon(point.x, p))
+                    ys.add(_canon(point.y, p))
+                    zs.add(_canon(point.z, p))
 
+    surface_pad = max(options.corridor_tolerance_m, 0.01)
     for wall in model.walls:
+        if env is not None:
+            pts = wall.centerline.points
+            pad = wall.thickness_m / 2 + surface_pad
+            if (
+                max(pt.x for pt in pts) + pad < env[0]
+                or min(pt.x for pt in pts) - pad > env[1]
+                or max(pt.y for pt in pts) + pad < env[2]
+                or min(pt.y for pt in pts) - pad > env[3]
+            ):
+                continue
         for point in wall.centerline.points:
             xs.add(_canon(point.x, p))
             ys.add(_canon(point.y, p))
             zs.add(_canon(point.z, p))
     for ceiling in model.ceilings:
+        if env is not None:
+            pts = ceiling.footprint.points
+            if (
+                max(pt.x for pt in pts) + surface_pad < env[0]
+                or min(pt.x for pt in pts) - surface_pad > env[1]
+                or max(pt.y for pt in pts) + surface_pad < env[2]
+                or min(pt.y for pt in pts) - surface_pad > env[3]
+            ):
+                continue
         for point in ceiling.footprint.points:
             xs.add(_canon(point.x, p))
             ys.add(_canon(point.y, p))
@@ -2398,21 +2468,19 @@ def _candidate_coordinates(
     ys.update({_canon(min(ys) - options.search_margin_m, p), _canon(max(ys) + options.search_margin_m, p)})
     zs.update({_canon(min(zs) - options.search_margin_m, p), _canon(max(zs) + options.search_margin_m, p)})
     if geometry.allowed_domain is not None:
-        # A contained point cannot have an axis coordinate outside every raw
-        # domain interval. Drop those unreachable lattice planes before taking
-        # the Cartesian product. Keep all blockers and the exact swept-union
-        # checks: this is candidate pruning, not collision or domain relaxation.
-        # Use raw intervals, not individually shrunken boxes, so connected
-        # volume seams remain available to the union-coverage algorithm.
         epsilon = max(geometry.allowed_domain.containment_epsilon_m, 10 ** -p)
         def reachable(values, lower, upper):
             return {value for value in values if any(
                 getattr(bounds, lower)-epsilon <= value <= getattr(bounds, upper)+epsilon
                 for bounds in geometry.allowed_domain.volumes
             )}
-        xs = reachable(xs, 'min_x', 'max_x')
-        ys = reachable(ys, 'min_y', 'max_y')
-        zs = reachable(zs, 'min_z', 'max_z')
+        xs = reachable(xs, "min_x", "max_x")
+        ys = reachable(ys, "min_y", "max_y")
+        zs = reachable(zs, "min_z", "max_z")
+    if env is not None:
+        xs = {v for v in xs if env[0] <= v <= env[1]}
+        ys = {v for v in ys if env[2] <= v <= env[3]}
+        zs = {v for v in zs if env[4] <= v <= env[5]}
     sorted_xs, sorted_ys, sorted_zs = tuple(sorted(xs)), tuple(sorted(ys)), tuple(sorted(zs))
     if (
         geometry.allowed_domain is not None
@@ -2423,7 +2491,6 @@ def _candidate_coordinates(
             f"node limit ({_MAX_ALLOWED_DOMAIN_GRID_NODES})"
         )
     return sorted_xs, sorted_ys, sorted_zs
-
 
 def _node_for_point(
     point: Point3,
@@ -2473,8 +2540,84 @@ def _search(
         tuple[tuple[int, int, int], int, int, int],
         tuple[tuple[int, int, int], int, int, int],
     ] = {}
-    heap: list[tuple[float, int, int, int, int, int, int, tuple[tuple[int, int, int], int, int, int]]] = []
-    _push(heap, initial_cost, start_state)
+    surface_grid = _BoundsGrid2D(geometry.surfaces) if len(geometry.surfaces) > 8 else None
+    glazed_grid = _BoundsGrid2D(geometry.glazed) if len(geometry.glazed) > 8 else None
+
+    min_discount = 1.0
+    if geometry.preferred:
+        min_discount *= 1.0 - options.preferred_corridor_discount
+    if geometry.surfaces:
+        min_discount *= 1.0 - options.surface_path_discount
+    if geometry.glazed:
+        min_discount *= min(1.0, options.glazed_wall_penalty)
+    if geometry.bundle is not None:
+        min_discount *= min(1.0, geometry.bundle.factor)
+    min_horiz_factor = max(0.0, min_discount)
+    min_vert_factor = max(0.0, options.vertical_cost_factor * min_discount)
+    end_x, end_y, end_z = xs[end_node[0]], ys[end_node[1]], zs[end_node[2]]
+    end_stub_base_cost = (
+        _edge_base_cost(
+            end_anchor, end, geometry, options,
+            surface_grid=surface_grid, glazed_grid=glazed_grid,
+        )
+        if end_stub_exists
+        else 0.0
+    )
+
+    ex, ey, ez = end_node
+    def heuristic_dir(ix: int, iy: int, iz: int, dcode: int) -> tuple[float, int]:
+        rem_x = 1 if ix != ex else 0
+        rem_y = 1 if iy != ey else 0
+        rem_z = 1 if iz != ez else 0
+        rem_axes = rem_x + rem_y + rem_z
+        if rem_axes == 0:
+            min_turns = 0
+        elif (
+            (dcode == 0 and ix < ex)
+            or (dcode == 1 and ix > ex)
+            or (dcode == 2 and iy < ey)
+            or (dcode == 3 and iy > ey)
+            or (dcode == 4 and iz < ez)
+            or (dcode == 5 and iz > ez)
+        ):
+            min_turns = rem_axes - 1
+        elif dcode < 0:
+            min_turns = rem_axes - 1
+        else:
+            min_turns = rem_axes
+        dx_h = xs[ix] - end_x
+        if dx_h < 0.0:
+            dx_h = -dx_h
+        dy_h = ys[iy] - end_y
+        if dy_h < 0.0:
+            dy_h = -dy_h
+        dz_h = zs[iz] - end_z
+        if dz_h < 0.0:
+            dz_h = -dz_h
+        return (
+            (dx_h + dy_h) * min_horiz_factor
+            + dz_h * min_vert_factor
+            + min_turns * options.bend_penalty_m
+            + end_stub_base_cost,
+            min_turns,
+        )
+
+    heap: list[tuple[float, float, int, int, int, int, int, int, tuple[tuple[int, int, int], int, int, int]]] = []
+    start_h, _ = heuristic_dir(start_node[0], start_node[1], start_node[2], start_prev)
+    heapq.heappush(
+        heap,
+        (
+            initial_cost + start_h,
+            initial_cost,
+            0,
+            start_node[0],
+            start_node[1],
+            start_node[2],
+            start_prev,
+            initial_mask,
+            start_state,
+        ),
+    )
     pushed_states = 1
 
     full_required_mask = (1 << len(geometry.required)) - 1
@@ -2485,27 +2628,84 @@ def _search(
     def point_at(node):
         return _point_for(node, xs, ys, zs)
 
+    simple_edges = (
+        geometry.allowed_domain is None
+        and not geometry.hard_blockers
+        and not geometry.soft_blockers
+        and not geometry.preferred
+        and not geometry.glazed
+        and geometry.bundle is None
+    )
+    surface_factor = 1.0 - options.surface_path_discount
+    vert_factor = options.vertical_cost_factor
+    surface_boxes = (
+        None
+        if surface_grid is not None
+        else tuple(
+            (
+                item.bounds.min_x - _EPS,
+                item.bounds.max_x + _EPS,
+                item.bounds.min_y - _EPS,
+                item.bounds.max_y + _EPS,
+                item.bounds.min_z - _EPS,
+                item.bounds.max_z + _EPS,
+            )
+            for item in geometry.surfaces
+        )
+    )
+
     def check_edge(node, next_node):
+        if simple_edges:
+            ix1, iy1, iz1 = node
+            ix2, iy2, iz2 = next_node
+            x1, y1, z1 = xs[ix1], ys[iy1], zs[iz1]
+            x2, y2, z2 = xs[ix2], ys[iy2], zs[iz2]
+            if ix1 != ix2:
+                length = x2 - x1 if x2 > x1 else x1 - x2
+                cost = length
+            elif iy1 != iy2:
+                length = y2 - y1 if y2 > y1 else y1 - y2
+                cost = length
+            else:
+                length = z2 - z1 if z2 > z1 else z1 - z2
+                cost = length * vert_factor
+            if length <= _EPS:
+                return True, (), 0.0
+            if surface_grid is not None:
+                if surface_grid.midpoint_in_any_xyz((x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5):
+                    cost *= surface_factor
+            elif surface_boxes:
+                mx, my, mz = (x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5
+                for bx0, bx1, by0, by1, bz0, bz1 in surface_boxes:
+                    if bx0 <= mx <= bx1 and by0 <= my <= by1 and bz0 <= mz <= bz1:
+                        cost *= surface_factor
+                        break
+            return True, (), cost
         point, next_point = point_at(node), point_at(next_node)
         if geometry.allowed_domain is not None and not _segment_within_allowed_domain(
             point, next_point, geometry.allowed_domain
         ):
             return False, (), 0.0
-        if _point_blocked(next_point, geometry.hard_blockers):
-            ids = tuple(item.id for item in geometry.hard_blockers
-                        if _rule_contains_point(next_point, item)) if geometry.allowed_domain is not None else ()
-            return False, ids, 0.0
-        if not _segment_clear(point, next_point, geometry.hard_blockers):
-            ids = _segment_blocker_ids(point, next_point, geometry.hard_blockers) if geometry.allowed_domain is not None else ()
-            return False, ids, 0.0
-        return True, (), _edge_base_cost(point, next_point, geometry, options)
+        if geometry.hard_blockers:
+            if _point_blocked(next_point, geometry.hard_blockers):
+                ids = tuple(item.id for item in geometry.hard_blockers
+                            if _rule_contains_point(next_point, item)) if geometry.allowed_domain is not None else ()
+                return False, ids, 0.0
+            if not _segment_clear(point, next_point, geometry.hard_blockers):
+                ids = _segment_blocker_ids(point, next_point, geometry.hard_blockers) if geometry.allowed_domain is not None else ()
+                return False, ids, 0.0
+        return True, (), _edge_base_cost(
+            point, next_point, geometry, options,
+            surface_grid=surface_grid, glazed_grid=glazed_grid,
+        )
 
     # Direction/bend/required-corridor states revisit the same immutable
     # geometric edge. Cache only this request's pure geometric result;
     # never cache across models or suppress freshness checks. Both caches
     # are bounded and preserve the original directed-edge diagnostics.
     point_at = lru_cache(maxsize=65536)(point_at)
-    check_edge = lru_cache(maxsize=65536)(check_edge)
+    if not simple_edges:
+        check_edge = lru_cache(maxsize=65536)(check_edge)
     has_allowed_domain = geometry.allowed_domain is not None
     has_required = bool(geometry.required)
     max_bends = options.max_bends
@@ -2519,16 +2719,34 @@ def _search(
     heappop = heapq.heappop
     heappush = heapq.heappush
     best_get = best.get
+    frontiers_get = frontiers.get
+    sg_cells_get = surface_grid._cells.get if surface_grid is not None else None
+    sg_inv = surface_grid._inv_cell if surface_grid is not None else 0.0
+    m_floor = math.floor
+
+    # Tight exact upper bound for pruning when there are no obstacles or required corridors.
+    upper_prune = math.inf
+    if simple_edges and not has_required and (max_bends is None or max_bends >= 4):
+        dx0 = abs(xs[start_node[0]] - end_x)
+        dy0 = abs(ys[start_node[1]] - end_y)
+        dz0 = abs(zs[start_node[2]] - end_z)
+        upper_prune = (
+            initial_cost
+            + dx0 + dy0 + dz0 * vert_factor
+            + 4.0 * bend_penalty
+            + end_stub_base_cost
+            + 1e-6
+        )
 
     while heap:
-        cost, _, _, _, _, _, _, state = heappop(heap)
+        f_score, cost, _, _, _, _, _, _, state = heappop(heap)
         if cost > best_get(state, math.inf) + 1e-12:
             continue
-        if cost >= best_goal_cost - 1e-12:
+        if f_score >= best_goal_cost - 1e-12:
             break
         node, prev_code, bends, mask = state
-        if has_allowed_domain and _dominated_route_state(
-            frontiers.get((node, prev_code, mask), ()), bends, cost, strict=True
+        if _dominated_route_state(
+            frontiers_get((node, prev_code, mask), ()), bends, cost, strict=True
         ):
             continue
 
@@ -2575,12 +2793,8 @@ def _search(
         if ix + 1 < nx:
             neighbors.append(((ix + 1, iy, iz), 0))
 
+        x1, y1, z1 = xs[ix], ys[iy], zs[iz]
         for next_node, direction_code in neighbors:
-            clear, blocked_ids, edge_cost = check_edge(node, next_node)
-            if not clear:
-                if blocked_ids:
-                    considered_blockers.update(blocked_ids)
-                continue
             if prev_code >= 0:
                 turn = prev_code != direction_code
             elif prev_code == -1:
@@ -2590,34 +2804,76 @@ def _search(
             next_bends = bends + (1 if turn else 0)
             if max_bends is not None and next_bends > max_bends:
                 continue
+            nix, niy, niz = next_node
+            next_h, min_rem_turns = heuristic_dir(nix, niy, niz, direction_code)
+            if max_bends is not None and next_bends + min_rem_turns > max_bends:
+                continue
+            if simple_edges:
+                if direction_code <= 1:
+                    x2 = xs[nix]
+                    length = x2 - x1 if x2 > x1 else x1 - x2
+                    edge_cost = length
+                    mx, my, mz = (x1 + x2) * 0.5, y1, z1
+                elif direction_code <= 3:
+                    y2 = ys[niy]
+                    length = y2 - y1 if y2 > y1 else y1 - y2
+                    edge_cost = length
+                    mx, my, mz = x1, (y1 + y2) * 0.5, z1
+                else:
+                    z2 = zs[niz]
+                    length = z2 - z1 if z2 > z1 else z1 - z2
+                    edge_cost = length * vert_factor
+                    mx, my, mz = x1, y1, (z1 + z2) * 0.5
+                if length <= _EPS:
+                    edge_cost = 0.0
+                elif sg_cells_get is not None:
+                    bucket = sg_cells_get((m_floor(mx * sg_inv), m_floor(my * sg_inv)))
+                    if bucket:
+                        for bx0, bx1, by0, by1, bz0, bz1 in bucket:
+                            if bx0 <= mx <= bx1 and by0 <= my <= by1 and bz0 <= mz <= bz1:
+                                edge_cost *= surface_factor
+                                break
+                elif surface_boxes:
+                    for bx0, bx1, by0, by1, bz0, bz1 in surface_boxes:
+                        if bx0 <= mx <= bx1 and by0 <= my <= by1 and bz0 <= mz <= bz1:
+                            edge_cost *= surface_factor
+                            break
+            else:
+                clear, blocked_ids, edge_cost = check_edge(node, next_node)
+                if not clear:
+                    if blocked_ids:
+                        considered_blockers.update(blocked_ids)
+                    continue
+            next_cost = cost + edge_cost + (bend_penalty if turn else 0.0)
+            next_f = next_cost + next_h
+            if next_f >= best_goal_cost - 1e-12 or next_f > upper_prune:
+                continue
             next_mask = (
                 _required_mask(mask, point, point_at(next_node), geometry.required)
                 if has_required
                 else mask
             )
-            next_cost = cost + edge_cost + (bend_penalty if turn else 0.0)
             next_state = (next_node, direction_code, next_bends, next_mask)
             old_cost = best_get(next_state)
             if old_cost is None or next_cost < old_cost - 1e-12:
-                if has_allowed_domain:
-                    frontier_key = (next_node, direction_code, next_mask)
-                    frontier = frontiers.get(frontier_key, ())
-                    if _dominated_route_state(frontier, next_bends, next_cost):
-                        continue
-                    frontiers[frontier_key] = [
-                        (old_bends, old_value) for old_bends, old_value in frontier
-                        if not (next_bends <= old_bends and next_cost <= old_value)
-                    ] + [(next_bends, next_cost)]
-                    if pushed_states >= _MAX_ALLOWED_DOMAIN_SEARCH_STATES:
-                        raise RoutingError(
-                            "allowed route domain search exceeded the bounded "
-                            f"state limit ({_MAX_ALLOWED_DOMAIN_SEARCH_STATES})"
-                        )
+                frontier_key = (next_node, direction_code, next_mask)
+                frontier = frontiers_get(frontier_key, ())
+                if _dominated_route_state(frontier, next_bends, next_cost):
+                    continue
+                frontiers[frontier_key] = [
+                    (old_bends, old_value) for old_bends, old_value in frontier
+                    if not (next_bends <= old_bends and next_cost <= old_value)
+                ] + [(next_bends, next_cost)]
+                if has_allowed_domain and pushed_states >= _MAX_ALLOWED_DOMAIN_SEARCH_STATES:
+                    raise RoutingError(
+                        "allowed route domain search exceeded the bounded "
+                        f"state limit ({_MAX_ALLOWED_DOMAIN_SEARCH_STATES})"
+                    )
                 best[next_state] = next_cost
                 predecessor[next_state] = state
                 heappush(
                     heap,
-                    (next_cost, next_bends, next_node[0], next_node[1], next_node[2], direction_code, next_mask, next_state),
+                    (next_f, next_cost, next_bends, next_node[0], next_node[1], next_node[2], direction_code, next_mask, next_state),
                 )
                 pushed_states += 1
 
@@ -2660,9 +2916,15 @@ def _dominated_route_state(frontier, bends, cost, *, strict=False):
     state. A lower bend count can satisfy every upper bend limit the other can.
     Exact comparisons avoid turning a near-cost tie into a false dominance.
     """
-    return any(old_bends <= bends and old_cost <= cost
-               and (not strict or old_bends < bends or old_cost < cost)
-               for old_bends, old_cost in frontier)
+    if strict:
+        for old_bends, old_cost in frontier:
+            if old_bends <= bends and old_cost <= cost and (old_bends < bends or old_cost < cost):
+                return True
+        return False
+    for old_bends, old_cost in frontier:
+        if old_bends <= bends and old_cost <= cost:
+            return True
+    return False
 
 
 def _push(heap, cost: float, state) -> None:
@@ -2699,11 +2961,60 @@ def _point_for(node, xs, ys, zs) -> Point3:
     return Point3(x=xs[node[0]], y=ys[node[1]], z=zs[node[2]])
 
 
+class _BoundsGrid2D:
+    """Exact 2D XY spatial hash for fast midpoint-in-bounds queries."""
+
+    __slots__ = ("_cells", "_inv_cell")
+
+    def __init__(self, rules: tuple[_Rule, ...], cell_size_m: float = 2.0) -> None:
+        self._inv_cell = 1.0 / cell_size_m
+        buckets: dict[tuple[int, int], list[tuple[float, float, float, float, float, float]]] = {}
+        inv = self._inv_cell
+        for item in rules:
+            b = item.bounds
+            bx0 = b.min_x - _EPS
+            bx1 = b.max_x + _EPS
+            by0 = b.min_y - _EPS
+            by1 = b.max_y + _EPS
+            bz0 = b.min_z - _EPS
+            bz1 = b.max_z + _EPS
+            box = (bx0, bx1, by0, by1, bz0, bz1)
+            x0 = math.floor(bx0 * inv)
+            x1 = math.floor(bx1 * inv)
+            y0 = math.floor(by0 * inv)
+            y1 = math.floor(by1 * inv)
+            for cx in range(x0, x1 + 1):
+                for cy in range(y0, y1 + 1):
+                    buckets.setdefault((cx, cy), []).append(box)
+        self._cells: dict[tuple[int, int], tuple[tuple[float, float, float, float, float, float], ...]] = {
+            key: tuple(val) for key, val in buckets.items()
+        }
+
+    def midpoint_in_any_xyz(self, mx: float, my: float, mz: float) -> bool:
+        bucket = self._cells.get(
+            (math.floor(mx * self._inv_cell), math.floor(my * self._inv_cell))
+        )
+        if not bucket:
+            return False
+        for bx0, bx1, by0, by1, bz0, bz1 in bucket:
+            if bx0 <= mx <= bx1 and by0 <= my <= by1 and bz0 <= mz <= bz1:
+                return True
+        return False
+
+    def midpoint_in_any(self, a: Point3, b: Point3) -> bool:
+        return self.midpoint_in_any_xyz(
+            (a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5
+        )
+
+
 def _edge_base_cost(
     a: Point3,
     b: Point3,
     geometry: _RoutingGeometry,
     options: RoutingOptions,
+    *,
+    surface_grid: _BoundsGrid2D | None = None,
+    glazed_grid: _BoundsGrid2D | None = None,
 ) -> float:
     length = _distance(a, b)
     if length <= _EPS:
@@ -2715,9 +3026,15 @@ def _edge_base_cost(
         cost += length * options.soft_obstacle_penalty_factor * hits
     if geometry.preferred and any(_rule_intersects_segment(a, b, item) for item in geometry.preferred):
         cost *= 1.0 - options.preferred_corridor_discount
-    if geometry.surfaces and any(_segment_midpoint_in_bounds(a, b, item.bounds) for item in geometry.surfaces):
+    if surface_grid is not None:
+        if surface_grid.midpoint_in_any(a, b):
+            cost *= 1.0 - options.surface_path_discount
+    elif geometry.surfaces and any(_segment_midpoint_in_bounds(a, b, item.bounds) for item in geometry.surfaces):
         cost *= 1.0 - options.surface_path_discount
-    if geometry.glazed and any(_segment_midpoint_in_bounds(a, b, item.bounds) for item in geometry.glazed):
+    if glazed_grid is not None:
+        if glazed_grid.midpoint_in_any(a, b):
+            cost *= options.glazed_wall_penalty
+    elif geometry.glazed and any(_segment_midpoint_in_bounds(a, b, item.bounds) for item in geometry.glazed):
         cost *= options.glazed_wall_penalty
     if geometry.bundle is not None and _along_bundle(a, b, geometry.bundle, options.coordinate_precision):
         cost *= geometry.bundle.factor

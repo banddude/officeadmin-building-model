@@ -13907,13 +13907,30 @@ class ElectricalPdfImporter:
             )
             candidates[key] = candidate
 
+        # Only exclude square-annotation companion texts from text-entity
+        # recognition when their parent annotation actually matched a sheet
+        # legend entry. Unmatched AutoCAD SHX text annotations (e.g. PNL-A,
+        # MAIN SWB, (E)MTR-A) remain normal text evidence.
+        matched_annotation_code_text_ids: set[str] = set()
+        for symbol in symbols:
+            if (symbol.page, symbol.element_id) in claimed_source_ids:
+                continue
+            annotation_match = _annotation_code_legend_match(
+                symbol,
+                annotation_legend_entries.get(symbol.page, ()),
+            )
+            if annotation_match is not None and annotation_match[0] is not None:
+                matched_annotation_code_text_ids.add(f"{symbol.element_id}:text")
+
+        text_recognized_element_ids: set[str] = set()
+
         # Shape recognition is primary when the sheet carries its own legend.
         # Text remains independent or reinforcing evidence, never a prerequisite
         # for a legend-matched drawn device.
         for observation in texts:
             if (
                 observation.element_id in legend_text_ids
-                or observation.element_id in annotation_code_text_ids
+                or observation.element_id in matched_annotation_code_text_ids
             ):
                 continue
             if (observation.page, observation.element_id) in claimed_source_ids:
@@ -13990,6 +14007,7 @@ class ElectricalPdfImporter:
                         ),
                         method="pdf-text-pattern",
                     )
+                    text_recognized_element_ids.add(observation.element_id)
                     continue
 
                 if kind == "device" and tag in _GENERIC_DEVICE_TAGS:
@@ -14045,6 +14063,7 @@ class ElectricalPdfImporter:
                     provenance=source,
                     method="pdf-text-pattern",
                 )
+                text_recognized_element_ids.add(observation.element_id)
 
         # Pair stacked 2-line equipment headers (e.g. "<E>GENERATOR" above "'GEN-1'",
         # or "PNL" above "'LP-1'") when a single unique quoted tag sits directly below.
@@ -14052,7 +14071,7 @@ class ElectricalPdfImporter:
         for obs in texts:
             if (
                 obs.element_id in legend_text_ids
-                or obs.element_id in annotation_code_text_ids
+                or obs.element_id in matched_annotation_code_text_ids
                 or (obs.page, obs.element_id) in claimed_source_ids
             ):
                 continue
@@ -14124,6 +14143,8 @@ class ElectricalPdfImporter:
                         provenance=source,
                         method="pdf-text-pattern",
                     )
+                    text_recognized_element_ids.add(header_obs.element_id)
+                    text_recognized_element_ids.add(tag_obs.element_id)
 
         _attach_stacked_equipment_ratings(candidates, texts, document)
 
@@ -14167,6 +14188,8 @@ class ElectricalPdfImporter:
             if annotation_match is not None:
                 legend_entry, annotation_recognition = annotation_match
                 if legend_entry is None:
+                    if f"{symbol.element_id}:text" in text_recognized_element_ids:
+                        continue
                     unresolved_observations.append(
                         {
                             "kind": "symbol",

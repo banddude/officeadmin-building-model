@@ -9560,3 +9560,57 @@ def test_distinct_equipment_types_sharing_tag_do_not_collide() -> None:
     assert ("panelboard", "B") in equipment
     assert ("meter", "A") in equipment
     assert ("meter", "B") in equipment
+
+
+def test_unmatched_shx_square_annotation_text_remains_equipment_evidence() -> None:
+    document = PdfElectricalDocument(
+        source_id="pdf:shx-annotation-equipment",
+        page_count=1,
+        texts=(
+            PdfTextObservation("p1:annotation:0001:text", 1, "PNL-A", 120.0, 200.0),
+            PdfTextObservation("p1:annotation:0002:text", 1, "MAIN SWB", 240.0, 200.0),
+            PdfTextObservation("p1:annotation:0003:text", 1, "ZZ", 360.0, 200.0),
+        ),
+        symbols=(
+            PdfSymbolObservation(
+                element_id="p1:annotation:0001",
+                page=1,
+                name="SHX1",
+                x_pt=120.0,
+                y_pt=200.0,
+                source_kind="annotation:square",
+                metadata={"contents": "PNL-A", "cad_shx_text": True},
+            ),
+            PdfSymbolObservation(
+                element_id="p1:annotation:0002",
+                page=1,
+                name="SHX2",
+                x_pt=240.0,
+                y_pt=200.0,
+                source_kind="annotation:square",
+                metadata={"contents": "MAIN SWB", "cad_shx_text": True},
+            ),
+            PdfSymbolObservation(
+                element_id="p1:annotation:0003",
+                page=1,
+                name="SHX3",
+                x_pt=360.0,
+                y_pt=200.0,
+                source_kind="annotation:square",
+                metadata={"contents": "ZZ", "cad_shx_text": True},
+            ),
+        ),
+    )
+
+    model = ElectricalPdfImporter().import_document(document)
+    equipment = {(item.equipment_type, item.name) for item in model.electrical_equipment}
+    assert ("panelboard", "A") in equipment
+    assert ("switchboard", "MAIN SWB") in equipment
+
+    unresolved_ids = {
+        row.get("source_element_id")
+        for row in model.attributes["pdf_electrical"]["unresolved_observations"]
+    }
+    assert "p1:annotation:0001" not in unresolved_ids
+    assert "p1:annotation:0002" not in unresolved_ids
+    assert "p1:annotation:0003" in unresolved_ids

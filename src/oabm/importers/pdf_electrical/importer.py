@@ -2531,6 +2531,271 @@ def _two_sided_panel_schedule_rows(
     return header, tuple(parsed)
 
 
+def _detect_segmented_homerun_arrowheads(
+    vectors: Sequence[PdfVectorPathObservation],
+    *,
+    excluded_ids: set[str],
+    endpoint_tolerance_pt: float = 0.5,
+) -> tuple[list[PdfVectorPathObservation], set[str]]:
+    """Assemble 3-segment acute isosceles triangles into homerun arrowheads.
+
+    CAD/Revit PDF exports frequently emit each homerun arrowhead as three
+    separate 2-point stroke segments (two equal legs plus a narrow closing
+    base) rather than a single 3-point open V polyline. Recognizing those
+    triangles and excluding their three constituent segments from branch
+    wiring lets homerun components seed from the arrowhead without the
+    triangle itself tripping loop-enclosure rejection.
+    """
+    by_page: dict[int, list[PdfVectorPathObservation]] = {}
+    for vector in vectors:
+        if (
+            vector.closed
+            or len(vector.points_pt) != 2
+            or vector.element_id in excluded_ids
+            or _vector_contains_bezier(vector)
+        ):
+            continue
+        p0, p1 = vector.points_pt
+        length = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if 1.0 <= length <= 25.0:
+            by_page.setdefault(vector.page, []).append(vector)
+
+    synthetic: list[PdfVectorPathObservation] = []
+    consumed_ids: set[str] = set()
+    cell_size = max(endpoint_tolerance_pt * 2.0, 1.0)
+
+    for page in sorted(by_page):
+        segs = by_page[page]
+        if len(segs) < 3:
+            continue
+        raw_pts: list[tuple[float, float]] = []
+        seg_raw_idx: list[tuple[int, int, float]] = []
+        for seg in segs:
+            p0, p1 = seg.points_pt
+            i0 = len(raw_pts)
+            raw_pts.append((float(p0[0]), float(p0[1])))
+            i1 = len(raw_pts)
+            raw_pts.append((float(p1[0]), float(p1[1])))
+            seg_raw_idx.append((i0, i1, math.hypot(p1[0] - p0[0], p1[1] - p0[1])))
+
+        grid: dict[tuple[int, int], list[int]] = {}
+        for idx, (x, y) in enumerate(raw_pts):
+            grid.setdefault((int(x // cell_size), int(y // cell_size)), []).append(idx)
+
+        parent = list(range(len(raw_pts)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for idx, (x, y) in enumerate(raw_pts):
+            bx, by = int(x // cell_size), int(y // cell_size)
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    for other in grid.get((bx + ox, by + oy), ()):
+                        if other <= idx:
+                            continue
+                        ox_pt, oy_pt = raw_pts[other]
+                        if abs(x - ox_pt) <= endpoint_tolerance_pt and abs(y - oy_pt) <= endpoint_tolerance_pt:
+                            if math.hypot(x - ox_pt, y - oy_pt) <= endpoint_tolerance_pt:
+                                ra, rb = find(idx), find(other)
+                                if ra != rb:
+                                    if ra < rb:
+                                        parent[rb] = ra
+                                    else:
+                                        parent[ra] = rb
+
+        node_coords: dict[int, tuple[float, float]] = {}
+        adj: dict[int, dict[int, int]] = {}
+        seg_nodes: list[tuple[int, int, float]] = []
+        for s_idx, (i0, i1, length) in enumerate(seg_raw_idx):
+            n0, n1 = find(i0), find(i1)
+            if n0 == n1:
+                seg_nodes.append((n0, n1, length))
+                continue
+            node_coords.setdefault(n0, raw_pts[n0])
+            node_coords.setdefault(n1, raw_pts[n1])
+            adj.setdefault(n0, {})[n1] = s_idx
+            adj.setdefault(n1, {})[n0] = s_idx
+            seg_nodes.append((n0, n1, length))
+
+        candidates: list[tuple[str, tuple[int, int, int], tuple[float, float], tuple[float, float], tuple[float, float]]] = []
+        seen_tri: set[tuple[int, int, int]] = set()
+        for n0, neighbors in adj.items():
+            if len(neighbors) < 2:
+                continue
+            nbr_list = sorted(neighbors.keys())
+            for a_i in range(len(nbr_list)):
+                n1 = nbr_list[a_i]
+                if n1 <= n0:
+                    continue
+                n1_nbrs = adj.get(n1, {})
+                for b_i in range(a_i + 1, len(nbr_list)):
+                    n2 = nbr_list[b_i]
+                    if n2 <= n0 or n2 not in n1_nbrs:
+                        continue
+                    tri_key = (n0, n1, n2)
+                    if tri_key in seen_tri:
+                        continue
+                    seen_tri.add(tri_key)
+                    s01 = neighbors[n1]
+                    s02 = neighbors[n2]
+                    s12 = n1_nbrs[n2]
+                    edges = [
+                        (seg_nodes[s01][2], n2, n0, n1, s01),
+                        (seg_nodes[s02][2], n1, n0, n2, s02),
+                        (seg_nodes[s12][2], n0, n1, n2, s12),
+                    ]
+                    edges.sort(key=lambda item: item[0])
+                    base_len, apex_node, b1_node, b2_node, base_s = edges[0]
+                    leg1_len, _, _, _, leg1_s = edges[1]
+                    leg2_len, _, _, _, leg2_s = edges[2]
+                    if leg1_len < 4.0 or leg2_len > 25.0:
+                        continue
+                    if (leg2_len - leg1_len) / leg2_len > 0.15:
+                        continue
+                    if base_len < 1.0 or base_len > 0.6 * leg1_len:
+                        continue
+                    apex_pt = node_coords[apex_node]
+                    b1_pt = node_coords[b1_node]
+                    b2_pt = node_coords[b2_node]
+                    v1 = (b1_pt[0] - apex_pt[0], b1_pt[1] - apex_pt[1])
+                    v2 = (b2_pt[0] - apex_pt[0], b2_pt[1] - apex_pt[1])
+                    cross = v1[0] * v2[1] - v1[1] * v2[0]
+                    denom = math.hypot(*v1) * math.hypot(*v2)
+                    if cross == 0.0 or denom <= 0.0:
+                        continue
+                    cos_angle = (v1[0] * v2[0] + v1[1] * v2[1]) / denom
+                    if cos_angle < 0.7:
+                        continue
+                    seg_ids = (leg1_s, leg2_s, base_s)
+                    sort_key = min(segs[i].element_id for i in seg_ids)
+                    candidates.append((sort_key, seg_ids, b1_pt, apex_pt, b2_pt))
+
+        candidates.sort(key=lambda item: item[0])
+        for _sort_key, (leg1_s, leg2_s, base_s), b1_pt, apex_pt, b2_pt in candidates:
+            v_leg1, v_leg2, v_base = segs[leg1_s], segs[leg2_s], segs[base_s]
+            ids = (v_leg1.element_id, v_leg2.element_id, v_base.element_id)
+            if any(eid in consumed_ids for eid in ids):
+                continue
+            consumed_ids.update(ids)
+            synthetic.append(
+                PdfVectorPathObservation(
+                    element_id=v_leg1.element_id,
+                    page=v_leg1.page,
+                    points_pt=(b1_pt, apex_pt, b2_pt),
+                    closed=False,
+                    source_kind=v_leg1.source_kind,
+                    metadata={**dict(v_leg1.metadata), "synthetic_segmented_arrowhead": True},
+                )
+            )
+
+    # Also recognize closed filled/stroked acute-isosceles triangles (e.g.
+    # CAD/Revit filled homerun arrowheads emitted as a 3- or 4-point closed
+    # triangle alongside or instead of three 2-point border segments).
+    detected_apices_by_page: dict[int, list[tuple[float, float]]] = {}
+    for arrow in synthetic:
+        detected_apices_by_page.setdefault(arrow.page, []).append(arrow.points_pt[1])
+
+    for vector in vectors:
+        if (
+            not vector.closed
+            or vector.element_id in excluded_ids
+            or vector.element_id in consumed_ids
+            or _vector_contains_bezier(vector)
+        ):
+            continue
+        pts = list(vector.points_pt)
+        if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= endpoint_tolerance_pt:
+            pts = pts[:-1]
+        if len(pts) != 3:
+            continue
+        p0, p1, p2 = (
+            (float(pts[0][0]), float(pts[0][1])),
+            (float(pts[1][0]), float(pts[1][1])),
+            (float(pts[2][0]), float(pts[2][1])),
+        )
+        edges = [
+            (math.hypot(p1[0] - p0[0], p1[1] - p0[1]), p2, p0, p1),
+            (math.hypot(p2[0] - p0[0], p2[1] - p0[1]), p1, p0, p2),
+            (math.hypot(p2[0] - p1[0], p2[1] - p1[1]), p0, p1, p2),
+        ]
+        edges.sort(key=lambda item: item[0])
+        base_len, apex_pt, b1_pt, b2_pt = edges[0]
+        leg1_len = edges[1][0]
+        leg2_len = edges[2][0]
+        if leg1_len < 4.0 or leg2_len > 25.0:
+            continue
+        if (leg2_len - leg1_len) / leg2_len > 0.15:
+            continue
+        if base_len < 1.0 or base_len > 0.6 * leg1_len:
+            continue
+        v1 = (b1_pt[0] - apex_pt[0], b1_pt[1] - apex_pt[1])
+        v2 = (b2_pt[0] - apex_pt[0], b2_pt[1] - apex_pt[1])
+        cross = v1[0] * v2[1] - v1[1] * v2[0]
+        denom = math.hypot(*v1) * math.hypot(*v2)
+        if cross == 0.0 or denom <= 0.0:
+            continue
+        cos_angle = (v1[0] * v2[0] + v1[1] * v2[1]) / denom
+        if cos_angle < 0.7:
+            continue
+        consumed_ids.add(vector.element_id)
+        existing_apices = detected_apices_by_page.setdefault(vector.page, [])
+        if any(
+            math.hypot(apex_pt[0] - ex[0], apex_pt[1] - ex[1]) <= 2.0
+            for ex in existing_apices
+        ):
+            continue
+        existing_apices.append(apex_pt)
+        synthetic.append(
+            PdfVectorPathObservation(
+                element_id=vector.element_id,
+                page=vector.page,
+                points_pt=(b1_pt, apex_pt, b2_pt),
+                closed=False,
+                source_kind=vector.source_kind,
+                metadata={**dict(vector.metadata), "synthetic_segmented_arrowhead": True},
+            )
+        )
+
+    # Also consume any closed filled path (e.g. solid fill rectangle/polygon
+    # emitted by PDF vector extractors for a filled arrowhead) whose bounding
+    # box falls inside a detected arrowhead's bounding box, so it is not
+    # mistaken for an unclaimed closed architectural outline.
+    if synthetic:
+        fill_ops = {"f", "f*", "F", "B", "B*", "b", "b*"}
+        arrow_boxes_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+        for arrow in synthetic:
+            xs = [pt[0] for pt in arrow.points_pt]
+            ys = [pt[1] for pt in arrow.points_pt]
+            arrow_boxes_by_page.setdefault(arrow.page, []).append(
+                (min(xs) - 2.0, max(xs) + 2.0, min(ys) - 2.0, max(ys) + 2.0)
+            )
+        for vector in vectors:
+            if (
+                not vector.closed
+                or vector.element_id in excluded_ids
+                or vector.element_id in consumed_ids
+                or vector.page not in arrow_boxes_by_page
+            ):
+                continue
+            paint_op = str(vector.metadata.get("paint_operator", ""))
+            if paint_op not in fill_ops:
+                continue
+            vxs = [pt[0] for pt in vector.points_pt]
+            vys = [pt[1] for pt in vector.points_pt]
+            vx0, vx1, vy0, vy1 = min(vxs), max(vxs), min(vys), max(vys)
+            if any(
+                vx0 >= ax0 and vx1 <= ax1 and vy0 >= ay0 and vy1 <= ay1
+                for ax0, ax1, ay0, ay1 in arrow_boxes_by_page[vector.page]
+            ):
+                consumed_ids.add(vector.element_id)
+
+    return synthetic, consumed_ids
+
+
 def _homerun_arrowhead_apex(
     vector: PdfVectorPathObservation,
 ) -> tuple[float, float] | None:
@@ -2546,6 +2811,32 @@ def _homerun_arrowhead_apex(
     return apex if not vector.closed and cross != 0.0 and dot > 0.0 else None
 
 
+def _arrowhead_touches_path(
+    arrowhead: PdfVectorPathObservation,
+    other: PdfVectorPathObservation,
+    *,
+    tolerance_pt: float,
+) -> bool:
+    if _paths_touch(arrowhead, other, tolerance_pt=tolerance_pt):
+        return True
+    if (
+        arrowhead.page == other.page
+        and arrowhead.metadata.get("synthetic_segmented_arrowhead")
+        and len(arrowhead.points_pt) == 3
+    ):
+        b1, _apex, b2 = arrowhead.points_pt
+        base_mid = ((b1[0] + b2[0]) * 0.5, (b1[1] + b2[1]) * 0.5)
+        if _point_path_distance_pt(base_mid, other) <= tolerance_pt:
+            return True
+        other_endpoints = (other.points_pt[0], other.points_pt[-1])
+        if any(
+            _point_segment_distance_pt(endpoint, b1, b2) <= tolerance_pt
+            for endpoint in other_endpoints
+        ):
+            return True
+    return False
+
+
 def _component_has_homerun_arrowhead(
     component: Sequence[PdfVectorPathObservation],
     arrowheads: Sequence[PdfVectorPathObservation],
@@ -2554,8 +2845,11 @@ def _component_has_homerun_arrowhead(
 ) -> bool:
     return any(
         any(
-            _point_path_distance_pt(point, branch) <= tolerance_pt
-            for point in arrowhead.points_pt
+            _arrowhead_touches_path(arrowhead, branch, tolerance_pt=tolerance_pt)
+            or any(
+                _point_path_distance_pt(point, branch) <= tolerance_pt
+                for point in arrowhead.points_pt
+            )
             for branch in component
         )
         for arrowhead in arrowheads
@@ -12676,6 +12970,26 @@ class ElectricalPdfImporter:
             for observation in texts
             if observation.element_id not in annotation_code_text_ids
         )
+        screened_background_ids = _screened_background_vector_ids(vectors)
+        homerun_arrowheads = [
+            vector
+            for vector in vectors
+            if _homerun_arrowhead_apex(vector) is not None
+        ]
+        homerun_arrowhead_ids = {vector.element_id for vector in homerun_arrowheads}
+        segmented_arrowheads, segmented_arrowhead_ids = (
+            _detect_segmented_homerun_arrowheads(
+                vectors,
+                excluded_ids=homerun_arrowhead_ids | screened_background_ids,
+            )
+        )
+        homerun_arrowheads.extend(segmented_arrowheads)
+        homerun_arrowhead_ids.update(segmented_arrowhead_ids)
+        symbol_recognition_vectors = tuple(
+            vector
+            for vector in vectors
+            if vector.element_id not in segmented_arrowhead_ids
+        )
         (
             lighting_candidates,
             lighting_matched_vector_ids,
@@ -12686,7 +13000,7 @@ class ElectricalPdfImporter:
         ) = _recognize_lighting(
             document,
             texts=legend_texts,
-            vectors=vectors,
+            vectors=symbol_recognition_vectors,
         )
         lighting_matched_text_ids: set[str] = set()
         for lc in lighting_candidates.values():
@@ -12698,7 +13012,7 @@ class ElectricalPdfImporter:
         )
         generic_vectors = tuple(
             vector
-            for vector in vectors
+            for vector in symbol_recognition_vectors
             if vector.element_id not in lighting_claimed_vector_ids
         )
         (
@@ -14045,19 +14359,73 @@ class ElectricalPdfImporter:
             and recognized_panel_tag_re is not None
             and recognized_panel_tag_re.search(observation.text)
         ]
-        homerun_arrowheads = [
-            vector
-            for vector in vectors
-            if _homerun_arrowhead_apex(vector) is not None
-        ]
-        homerun_arrowhead_ids = {vector.element_id for vector in homerun_arrowheads}
-
         # Branch-run candidates are every plausible wiring vector, NOT only
         # those near an already-recognized panel tag. Seeding from annotations
         # meant an arrowed leader whose annotation does not parse was never
         # assembled at all, so it could not be diagnosed -- which made
         # `no_panel_token` unreachable for exactly the case #72 names.
-        screened_background_ids = _screened_background_vector_ids(vectors)
+        # Homerun arrowheads (including segmented 3-stroke and filled-box
+        # arrowheads) were detected before symbol matching so acute-triangle
+        # arrowheads are not misclassified as placed devices or equipment.
+        # Unmatched glyph clusters sometimes absorb an arrowhead together with
+        # its short curved homerun stem. Release open non-symbol strokes in
+        # glyph_vector_ids that connect directly to a detected homerun arrowhead.
+        snap_tolerance_pt = self.topology_snap_radius_pt
+        homerun_stem_glyph_ids: set[str] = set()
+        if homerun_arrowheads and glyph_vector_ids:
+            glyph_candidates = [
+                vector
+                for vector in vectors
+                if vector.element_id in glyph_vector_ids
+                and vector.element_id not in vector_symbol_ids
+                and vector.element_id not in homerun_arrowhead_ids
+                and vector.element_id not in screened_background_ids
+                and not vector.closed
+                and not _vector_contains_bezier(vector)
+                and any(first != second for first, second in _vector_segments(vector))
+            ]
+            if glyph_candidates:
+                g_cell = max(snap_tolerance_pt * 4.0, 8.0)
+                g_grid: dict[tuple[int, int, int], list[int]] = {}
+                g_cells_list: list[set[tuple[int, int]]] = []
+                for gi, gv in enumerate(glyph_candidates):
+                    gcells = {
+                        (int(pt[0] // g_cell), int(pt[1] // g_cell))
+                        for pt in gv.points_pt
+                    }
+                    g_cells_list.append(gcells)
+                    for cx, cy in gcells:
+                        g_grid.setdefault((gv.page, cx, cy), []).append(gi)
+                g_queue: list[int] = []
+                g_seen: set[int] = set()
+                for arrow in homerun_arrowheads:
+                    acells = {
+                        (int(pt[0] // g_cell), int(pt[1] // g_cell))
+                        for pt in arrow.points_pt
+                    }
+                    for cx, cy in acells:
+                        for ox in (-1, 0, 1):
+                            for oy in (-1, 0, 1):
+                                for gi in g_grid.get((arrow.page, cx + ox, cy + oy), ()):
+                                    if gi in g_seen:
+                                        continue
+                                    if _arrowhead_touches_path(arrow, glyph_candidates[gi], tolerance_pt=snap_tolerance_pt):
+                                        g_seen.add(gi)
+                                        g_queue.append(gi)
+                while g_queue:
+                    gi = g_queue.pop()
+                    gv = glyph_candidates[gi]
+                    homerun_stem_glyph_ids.add(gv.element_id)
+                    for cx, cy in g_cells_list[gi]:
+                        for ox in (-1, 0, 1):
+                            for oy in (-1, 0, 1):
+                                for n_gi in g_grid.get((gv.page, cx + ox, cy + oy), ()):
+                                    if n_gi in g_seen:
+                                        continue
+                                    if _paths_touch(gv, glyph_candidates[n_gi], tolerance_pt=snap_tolerance_pt):
+                                        g_seen.add(n_gi)
+                                        g_queue.append(n_gi)
+        circuit_glyph_exclusions = glyph_vector_ids - homerun_stem_glyph_ids
         circuit_vectors = [
             vector
             for vector in vectors
@@ -14066,7 +14434,7 @@ class ElectricalPdfImporter:
             and not vector.closed
             and not _vector_contains_bezier(vector)
             and vector.element_id not in vector_symbol_ids
-            and vector.element_id not in glyph_vector_ids
+            and vector.element_id not in circuit_glyph_exclusions
             and any(first != second for first, second in _vector_segments(vector))
         ]
 
@@ -14154,6 +14522,7 @@ class ElectricalPdfImporter:
             vector for vector in vectors
             if vector.closed
             and vector.element_id not in vector_symbol_ids
+            and vector.element_id not in homerun_arrowhead_ids
         ]
         closed_grid: dict[tuple[int, int, int], list[int]] = {}
         for index, vector in enumerate(unclaimed_closed):
@@ -14398,7 +14767,7 @@ class ElectricalPdfImporter:
                 )
                 if circuit_vectors[index].page == arrowhead.page
                 and index not in assigned
-                and _paths_touch(
+                and _arrowhead_touches_path(
                     arrowhead,
                     circuit_vectors[index],
                     tolerance_pt=snap_tolerance_pt,

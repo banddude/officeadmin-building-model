@@ -8982,3 +8982,84 @@ def test_reflected_ceiling_plan_text_symbol_luminaire_legend_rows() -> None:
     model = ElectricalPdfImporter().import_document(doc)
     luminaires = [d for d in model.electrical_devices if d.device_type == "luminaire"]
     assert len(luminaires) == 2
+
+
+def test_segmented_homerun_arrowhead_with_filled_bbox_resolves_circuit(
+    tmp_path: Path,
+) -> None:
+    """Three-stroke wedge arrowheads with a filled box resolve circuit homeruns."""
+    model = _circuit_probe_model(
+        tmp_path / "wedge-hr-box.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (RECEPT1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"180 450 m 288 450 l S\n"
+        b"288 447.5 m 300 450 l S\n"
+        b"288 452.5 m 300 450 l S\n"
+        b"288 447.5 m 288 452.5 l S\n"
+        b"0 g 288 447.5 12 5 re f\n"
+        b"BT /F1 8 Tf 1 0 0 1 255 460 Tm (LP1-12) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP1 SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (12 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:wedge-hr-box",
+    )
+
+    assert [entity.name for entity in model.electrical_equipment] == ["LP1"]
+    assert [device.name for device in model.electrical_devices] == ["RECEPT1"]
+    assert [circuit.circuit_number for circuit in model.circuits] == ["12"]
+    assert model.circuits[0].attributes["pdf_electrical"]["evidence_methods"] == [
+        "pdf-homerun-annotation"
+    ]
+
+
+def test_detect_segmented_homerun_arrowheads_filters_equilateral_triangles() -> None:
+    """Narrow wedges match while symmetric equilateral triangles do not."""
+    from oabm.importers.pdf_electrical.importer import (
+        _detect_segmented_homerun_arrowheads,
+    )
+
+    vectors = (
+        PdfVectorPathObservation(
+            element_id="p1:v:a1",
+            page=1,
+            points_pt=((100.0, 100.0), (112.0, 97.5)),
+            closed=False,
+        ),
+        PdfVectorPathObservation(
+            element_id="p1:v:a2",
+            page=1,
+            points_pt=((100.0, 100.0), (112.0, 102.5)),
+            closed=False,
+        ),
+        PdfVectorPathObservation(
+            element_id="p1:v:a3",
+            page=1,
+            points_pt=((112.0, 97.5), (112.0, 102.5)),
+            closed=False,
+        ),
+        PdfVectorPathObservation(
+            element_id="p1:v:e1",
+            page=1,
+            points_pt=((200.0, 200.0), (210.0, 200.0)),
+            closed=False,
+        ),
+        PdfVectorPathObservation(
+            element_id="p1:v:e2",
+            page=1,
+            points_pt=((210.0, 200.0), (205.0, 208.66)),
+            closed=False,
+        ),
+        PdfVectorPathObservation(
+            element_id="p1:v:e3",
+            page=1,
+            points_pt=((205.0, 208.66), (200.0, 200.0)),
+            closed=False,
+        ),
+    )
+
+    synthetic, consumed = _detect_segmented_homerun_arrowheads(
+        vectors,
+        excluded_ids=set(),
+    )
+    assert len(synthetic) == 1
+    assert consumed == {"p1:v:a1", "p1:v:a2", "p1:v:a3"}

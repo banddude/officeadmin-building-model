@@ -9408,3 +9408,73 @@ def test_concatenated_homerun_tag_cardinality_mismatch_fails_closed(
     )
 
     assert model.circuits == ()
+
+
+def test_collinear_overplotted_open_strokes_rejected_as_glyph_cluster() -> None:
+    """Over-plotted 1-D straight line segments must not act as 2-D glyph clusters."""
+    from oabm.importers.pdf_electrical.importer import (
+        _VectorCluster,
+        _is_glyph_cluster,
+    )
+
+    collinear_cluster = _VectorCluster(
+        page=1,
+        vectors=(
+            PdfVectorPathObservation(
+                element_id="p1:vector:0001",
+                page=1,
+                points_pt=((100.0, 200.0), (100.0, 208.0)),
+                closed=False,
+            ),
+            PdfVectorPathObservation(
+                element_id="p1:vector:0002",
+                page=1,
+                points_pt=((100.0, 208.0), (100.0, 200.0)),
+                closed=False,
+            ),
+        ),
+        bbox_pt=(100.0, 200.0, 100.0, 208.0),
+        center_pt=(100.0, 204.0),
+        shape_signature="sig-collinear",
+        geometry_key="geom-collinear",
+    )
+    assert not _is_glyph_cluster(collinear_cluster)
+
+    cross_cluster = _VectorCluster(
+        page=1,
+        vectors=(
+            PdfVectorPathObservation(
+                element_id="p1:vector:0003",
+                page=1,
+                points_pt=((100.0, 200.0), (100.0, 208.0)),
+                closed=False,
+            ),
+            PdfVectorPathObservation(
+                element_id="p1:vector:0004",
+                page=1,
+                points_pt=((96.0, 204.0), (104.0, 204.0)),
+                closed=False,
+            ),
+        ),
+        bbox_pt=(96.0, 200.0, 104.0, 208.0),
+        center_pt=(100.0, 204.0),
+        shape_signature="sig-cross",
+        geometry_key="geom-cross",
+    )
+    assert _is_glyph_cluster(cross_cluster)
+
+
+def test_ev_charging_station_legend_label_classifies_as_evse() -> None:
+    """EV charging station and EVCS legend phrases classify as canonical evse."""
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _classify_semantic_text,
+    )
+
+    for label in ("EV CHARGING BAY", "EVCS"):
+        hit, _candidates = _classify_semantic_text(
+            label, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05
+        )
+        assert hit is not None, f"expected evse match for {label!r}"
+        assert hit[0] == "device"
+        assert hit[1] == "evse"

@@ -479,7 +479,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "ground_bus",
         0.94,
     ),
-    SymbolRule(r"\b(?:EVSE|CHARGER)[A-Z0-9]*\b", "device", "evse", 0.98),
+    SymbolRule(r"\b(?:EVSE|EVCS|CHARGER|(?:ELECTRIC\s+VEHICLE|EV)\s+CHARGING(?:\s+STATION)?)[A-Z0-9]*\b", "device", "evse", 0.98),
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b).*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",
         "device",
@@ -6950,16 +6950,40 @@ def _glyph_clusters(
     )
 
 
-def _is_glyph_cluster(cluster: _VectorCluster) -> bool:
-    return bool(
-        len(cluster.vectors) > 1
-        or any(
-            vector.closed
-            or _vector_contains_bezier(vector)
-            or _paint_family(vector) != "stroke"
-            for vector in cluster.vectors
-        )
+def _cluster_is_collinear_open_strokes(cluster: _VectorCluster) -> bool:
+    """Return True when all vertices across open straight strokes lie on a single line."""
+    points = [pt for vector in cluster.vectors for pt in vector.points_pt]
+    if len(points) < 2:
+        return True
+    xs = [pt[0] for pt in points]
+    ys = [pt[1] for pt in points]
+    if (max(xs) - min(xs)) >= (max(ys) - min(ys)):
+        p0 = min(points, key=lambda pt: (pt[0], pt[1]))
+        p1 = max(points, key=lambda pt: (pt[0], pt[1]))
+    else:
+        p0 = min(points, key=lambda pt: (pt[1], pt[0]))
+        p1 = max(points, key=lambda pt: (pt[1], pt[0]))
+    dx = p1[0] - p0[0]
+    dy = p1[1] - p0[1]
+    length = math.hypot(dx, dy)
+    if length <= 1e-6:
+        return True
+    max_perp = max(
+        abs((pt[0] - p0[0]) * dy - (pt[1] - p0[1]) * dx) / length
+        for pt in points
     )
+    return max_perp < 0.5
+
+
+def _is_glyph_cluster(cluster: _VectorCluster) -> bool:
+    if any(
+        vector.closed
+        or _vector_contains_bezier(vector)
+        or _paint_family(vector) != "stroke"
+        for vector in cluster.vectors
+    ):
+        return True
+    return len(cluster.vectors) > 1 and not _cluster_is_collinear_open_strokes(cluster)
 
 
 def _normalize_legend_alias(value: str) -> str:

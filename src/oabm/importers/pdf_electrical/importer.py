@@ -406,7 +406,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "panelboard",
         0.98,
     ),
-    SymbolRule(r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\b", "equipment", "switchboard", 0.97),
+    SymbolRule(r"\b(?:SWB|SWBD|SWGR|SWITCHBOARD|SWITCHGEAR)\b", "equipment", "switchboard", 0.97),
     SymbolRule(r"\b(?:XFMR|TRANSFORMER)\b", "equipment", "transformer", 0.97),
     SymbolRule(
         r"\b(?:AUTOMATIC|MANUAL)?\s*TRANSFER\s+SWITCH(?:ES)?\b",
@@ -1903,7 +1903,7 @@ _PANEL_MODIFIER_PREFIX_RE = (
 )
 _PANEL_EQUIPMENT_RE = re.compile(
     rf"\s*{_PANEL_STATUS_PREFIX_RE}{_PANEL_MODIFIER_PREFIX_RE}"
-    r"(?:PANELBOARD|PANEL|PNL)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?"
+    r"(?:PANELBOARD|PANEL|PNL)(?:\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?|[-\u2013\u2014](?P<hyphen_tag>[A-Z][A-Z0-9_.]*))"
     r"(?:\s+\d+Y?(?:/\d+)?\s*V)?(?:\s+[123]\s*PH)?(?:\s+\d+\s*A)?"
     r"(?:\s*\([^)]*\))?\s*",
     re.IGNORECASE,
@@ -1940,16 +1940,30 @@ _EQUIPMENT_PROSE_TAGS = _PANEL_PROSE_TAGS | frozenset({
 _EQUIPMENT_BARE_TAGS = frozenset({
     "A", "B", "C", "D", "E", "F", "G", "H", "K", "L", "M", "N", "P", "R",
     "S", "T", "U", "V", "W", "X", "Y", "Z",
-    "ATS", "EDP", "GEN", "MCC", "MDP", "MSB", "SWB", "SWBD", "SWGR", "TR",
+    "ATS", "EDP", "GEN", "MAIN SWB", "MAIN SWBD", "MCC", "MDP", "MSB", "SWB", "SWBD", "SWGR", "TR",
     "TX", "UPS", "XFMR",
 })
 _EQUIPMENT_TEXT_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
-            r"\b(?:SWBD|SWGR|SWITCHBOARD|SWITCHGEAR|DISTRIBUTION\s+BOARD|DIST\.?\s+BOARD)\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?(?=\s|$|[,;:)\]])",
+            r"\b(?:SWB|SWBD|SWGR|SWITCHBOARD|SWITCHGEAR|DISTRIBUTION\s+BOARD|DIST\.?\s+BOARD)(?:\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?|[-\u2013\u2014](?P<hyphen_tag>[A-Z][A-Z0-9_.]*))(?=\s|$|[,;:)\]])",
             re.IGNORECASE,
         ),
         "switchboard",
+    ),
+    (
+        re.compile(
+            rf"^\s*{_PANEL_STATUS_PREFIX_RE}(?P<tag>MAIN\s+SWB(?:D)?)\s*$",
+            re.IGNORECASE,
+        ),
+        "switchboard",
+    ),
+    (
+        re.compile(
+            r"\b(?:METER|MTR)(?:\s+(?P<quote>['\"\u2018\u2019\u201c\u201d]?)(?P<tag>[A-Z0-9][A-Z0-9_.-]*)['\"\u2018\u2019\u201c\u201d]?|[-\u2013\u2014](?P<hyphen_tag>[A-Z][A-Z0-9_.]*))(?=\s|$|[,;:)\]])",
+            re.IGNORECASE,
+        ),
+        "meter",
     ),
     (
         re.compile(
@@ -2001,6 +2015,10 @@ _STACKED_EQUIPMENT_HEADER_RE = re.compile(
 )
 _QUOTED_EQUIPMENT_TAG_ONLY_RE = re.compile(
     r"^\s*['\"\u2018\u2019\u201c\u201d][A-Z0-9][A-Z0-9_.-]*['\"\u2018\u2019\u201c\u201d]\s*$",
+    re.IGNORECASE,
+)
+_BARE_EQUIPMENT_TAG_ONLY_RE = re.compile(
+    r"^\s*[A-Z0-9][A-Z0-9_.-]*\s*$",
     re.IGNORECASE,
 )
 _INSTANCE_SUFFIX_RE = r"(?:[0-9]+|[-_.][A-Z0-9]+)?"
@@ -3221,9 +3239,11 @@ def _text_entity_hits(text: str) -> list[tuple[str, str, str, float]]:
     hits: list[tuple[str, str, str, float]] = []
     panel = _PANEL_EQUIPMENT_RE.fullmatch(text)
     if panel:
-        tag = _normalize_tag(panel.group("tag"))
+        raw_tag = panel.group("tag") if panel.group("tag") is not None else panel.group("hyphen_tag")
+        tag = _normalize_tag(raw_tag)
         quoted = bool(panel.group("quote"))
-        has_rating = bool(_EQUIPMENT_RATING_TOKEN_RE.search(text[panel.end("tag"):]))
+        tag_end = panel.end("tag") if panel.group("tag") is not None else panel.end("hyphen_tag")
+        has_rating = bool(_EQUIPMENT_RATING_TOKEN_RE.search(text[tag_end:]))
         is_bare_rating = bool(
             not quoted
             and re.fullmatch(r"\d+(?:[.,]\d+)?(?:A|AMP|AMPS|V|VA|KVA|KW|PH)?", tag)
@@ -3249,8 +3269,12 @@ def _text_entity_hits(text: str) -> list[tuple[str, str, str, float]]:
                 hits.append(("equipment", "panelboard", tag, 0.97))
     for pattern, canonical_type in _EQUIPMENT_TEXT_RULES:
         for match in pattern.finditer(text):
-            tag = _normalize_tag(match.group("tag"))
-            quoted = bool(match.group("quote"))
+            groups = match.groupdict()
+            raw_tag = groups.get("tag") if groups.get("tag") is not None else groups.get("hyphen_tag")
+            if not raw_tag:
+                continue
+            tag = _normalize_tag(raw_tag)
+            quoted = bool(groups.get("quote"))
             if tag in _EQUIPMENT_PROSE_TAGS:
                 continue
             # Reject bare electrical ratings like "200A" or "75" unless quoted.
@@ -13982,19 +14006,27 @@ class ElectricalPdfImporter:
                 continue
             texts_by_page_for_stack.setdefault(obs.page, []).append(obs)
         for page_num, page_obs in texts_by_page_for_stack.items():
-            quoted_tags = [
-                obs for obs in page_obs if _QUOTED_EQUIPMENT_TAG_ONLY_RE.fullmatch(obs.text)
+            stacked_tags = [
+                (obs, True)
+                for obs in page_obs
+                if _QUOTED_EQUIPMENT_TAG_ONLY_RE.fullmatch(obs.text)
+            ] + [
+                (obs, False)
+                for obs in page_obs
+                if not _QUOTED_EQUIPMENT_TAG_ONLY_RE.fullmatch(obs.text)
+                and _BARE_EQUIPMENT_TAG_ONLY_RE.fullmatch(obs.text)
+                and not _STACKED_EQUIPMENT_HEADER_RE.fullmatch(obs.text)
             ]
-            if not quoted_tags:
+            if not stacked_tags:
                 continue
             for header_obs in page_obs:
                 if not _STACKED_EQUIPMENT_HEADER_RE.fullmatch(header_obs.text):
                     continue
                 below = [
                     tag_obs
-                    for tag_obs in quoted_tags
+                    for tag_obs, is_quoted in stacked_tags
                     if 2.0 <= (header_obs.y_pt - tag_obs.y_pt) <= 24.0
-                    and abs(tag_obs.x_pt - header_obs.x_pt) <= 45.0
+                    and abs(tag_obs.x_pt - header_obs.x_pt) <= (45.0 if is_quoted else 24.0)
                 ]
                 if len(below) != 1:
                     continue

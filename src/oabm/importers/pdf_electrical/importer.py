@@ -10915,7 +10915,7 @@ def _oversized_legend_samples(
 
 
 _TEXT_SYMBOL_LEGEND_ALLOWED_TYPES: frozenset[str] = frozenset(
-    {"switch", "occupancy_sensor", "vacancy_sensor", "exit_sign", "smoke_detector"}
+    {"switch", "occupancy_sensor", "vacancy_sensor", "exit_sign", "smoke_detector", "luminaire"}
 )
 _ABBREVIATION_STANDALONE_DEVICE_TYPES: frozenset[str] = frozenset(
     {"occupancy_sensor", "vacancy_sensor", "exit_sign", "smoke_detector"}
@@ -10984,6 +10984,26 @@ def _recognize_legend_text_tokens(
             if not xs or not ys:
                 continue
             rx0, ry0, rx1, ry1 = min(xs), min(ys), max(xs), max(ys)
+            while True:
+                below = [
+                    d for d in page_texts
+                    if rx0 - 20.0 <= d.x_pt <= rx1 + 40.0
+                    and ry0 - 48.0 <= d.y_pt < ry0 - 4.0
+                    and len(d.text.strip()) >= 6
+                    and any(
+                        t.element_id != d.element_id
+                        and _TEXT_SYMBOL_TOKEN_RE.match(t.text.strip().upper())
+                        and 6.0 <= d.x_pt - t.x_pt <= 140.0
+                        and abs(t.y_pt - d.y_pt) <= 10.0
+                        for t in page_texts
+                    )
+                ]
+                if not below:
+                    break
+                next_y = min(d.y_pt for d in below)
+                if next_y >= ry0:
+                    break
+                ry0 = next_y
         region_boxes_by_page.setdefault(region.page, []).append((rx0, ry0, rx1, ry1))
         for desc_obs in page_texts:
             if not (rx0 - 20.0 <= desc_obs.x_pt <= rx1 + 40.0 and ry0 - 15.0 <= desc_obs.y_pt <= ry1 + 15.0):
@@ -10995,6 +11015,12 @@ def _recognize_legend_text_tokens(
                 continue
             ekind, ctype, _ = classified
             if ctype not in _TEXT_SYMBOL_LEGEND_ALLOWED_TYPES:
+                continue
+            if ctype == "luminaire" and not re.search(
+                r"\bREFLECTED\s+CEILING\b|\bRCP\b",
+                (region.heading.text if region.heading is not None else ""),
+                re.IGNORECASE,
+            ):
                 continue
             left_toks = [
                 t for t in page_texts
@@ -11081,6 +11107,7 @@ def _recognize_legend_text_tokens(
                 and 10.0 <= d.x_pt - obs.x_pt <= 180.0
                 and abs(d.y_pt - obs.y_pt) <= 8.0
                 and len(d.text.strip()) >= 8
+                and _classify_semantic_text(d.text, rules, ambiguity_margin=ambiguity_margin)[0] is not None
                 for d in page_texts
             ):
                 continue
@@ -12661,10 +12688,13 @@ class ElectricalPdfImporter:
             texts=legend_texts,
             vectors=vectors,
         )
+        lighting_matched_text_ids: set[str] = set()
+        for lc in lighting_candidates.values():
+            lighting_matched_text_ids.update(lc.source_element_ids)
         generic_legend_texts = tuple(
             observation
             for observation in legend_texts
-            if observation.element_id not in lighting_claimed_text_ids
+            if observation.element_id not in lighting_matched_text_ids
         )
         generic_vectors = tuple(
             vector

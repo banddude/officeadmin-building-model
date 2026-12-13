@@ -623,12 +623,12 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.96,
     ),
     SymbolRule(r"\b(?:DISCONNECT|DISC)\b", "device", "disconnect", 0.92),
-    SymbolRule(r"(?:\bSWITCH\b|(?<![A-Z0-9-])SW(?![A-Z0-9-]))", "device", "switch", 0.75),
+    SymbolRule(r"(?:\bSWITCH(?:ES)?\b|(?<![A-Z0-9-])SW(?![A-Z0-9-]))", "device", "switch", 0.75),
     # Dimmer racks, panels, and motion-sensing controls are not plain switch legend rows.
     SymbolRule(
         r"^(?!.*\b(?:RACK|PANEL|BOARD|CABINET|CONTROL|STATION)\b)"
         r"(?!.*\b(?:OCCUPANCY|VACANCY)\s+SEN(?:S)?ORS?\b)"
-        r".*\b(?:TOGGLE|DIMMER)\b",
+        r".*\b(?:TOGGLE|DIMMERS?)\b",
         "device",
         "switch",
         0.9,
@@ -4142,8 +4142,8 @@ _LEGEND_TABLE_COLUMN_TOLERANCE_PT = 24.0
 _LEGEND_TABLE_LABEL_COLUMN_TOLERANCE_PT = 48.0
 _LEGEND_TABLE_ROW_GAP_PT = 84.0
 _LEGEND_TABLE_MIN_ROWS = 3
-_LEGEND_MAX_LABEL_CHARS = 105
-_LEGEND_MAX_LABEL_WORDS = 18
+_LEGEND_MAX_LABEL_CHARS = 130
+_LEGEND_MAX_LABEL_WORDS = 22
 _LEGEND_SECTION_HEADING_MAX_CHARS = 80
 _LEGEND_SECTION_HEADING_MAX_WORDS = 8
 _LEGEND_HEADER_ROW_VERTICAL_TOLERANCE_PT = 10.0

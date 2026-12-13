@@ -481,13 +481,17 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     ),
     SymbolRule(r"\b(?:EVSE|EVCS|CHARGER|(?:ELECTRIC\s+VEHICLE|EV)\s+CHARGING(?:\s+STATION)?)[A-Z0-9]*\b", "device", "evse", 0.98),
     SymbolRule(
-        r"^(?!.*\bCOMBINATION\b).*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",
+        r"^(?!.*\bCOMBINATION\b)"
+        r"(?!.*\bDUPLEX\s+(?:TELE(?:PHONE|COM)?|VOICE|DATA|TELE\s*/\s*DATA)\s+(?:OUTLET|RECEPTACLE|JACK)\b)"
+        r".*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",
         "device",
         "receptacle_duplex",
         1.0,
     ),
     SymbolRule(
-        r"^(?!.*\bCOMBINATION\b).*\b(?:QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\b"
+        r"^(?!.*\bCOMBINATION\b)"
+        r"(?!.*\b(?:QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\s+(?:TELE(?:PHONE|COM)?|VOICE|DATA|TELE\s*/\s*DATA)\s+(?:OUTLET|RECEPTACLE|JACK)\b)"
+        r".*\b(?:QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\b"
         r".*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",
         "device",
         "receptacle_quad",
@@ -4859,7 +4863,7 @@ def _bbox_gap_pt(
     return math.hypot(dx, dy)
 
 
-_WHITE_PAINT_GRAY = 1.0
+_WHITE_PAINT_GRAY = 0.98
 
 
 def _paint_family(observation: PdfVectorPathObservation) -> str:
@@ -4875,7 +4879,7 @@ def _is_white_gray(value: Any) -> bool:
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
-        and float(value) == _WHITE_PAINT_GRAY
+        and float(value) >= _WHITE_PAINT_GRAY
     )
 
 
@@ -5515,6 +5519,10 @@ def _cluster_match_score(
     if len(prototype.vectors) >= 10 and p_min >= 4.0 and c_min > 0.0:
         min_scale_ratio = c_min / p_min
         if min_scale_ratio < 0.35 or min_scale_ratio > 2.5:
+            return 0.0
+    if len(prototype.vectors) >= 3 and p_min >= 5.0 and c_min > 0.0:
+        min_scale_ratio = c_min / p_min
+        if min_scale_ratio < 0.30 or min_scale_ratio > 3.3:
             return 0.0
     p_strokes = len(prototype.vectors)
     c_strokes = len(cluster.vectors)
@@ -8255,7 +8263,27 @@ def _legend_row_candidates(
             # anchor of its own and its label leaks onto the row below); the
             # merged words then invent a type neither row has. Keep the row
             # ambiguous and let it fail closed as unresolved legend evidence.
-            for line in block:
+            open_parens = 0
+            prev_text = ""
+            for line_idx, line in enumerate(block):
+                in_parenthetical = open_parens > 0
+                is_ref_continuation = (
+                    line_idx > 0
+                    and bool(
+                        re.search(
+                            r"\b(?:REFER\s+TO|SEE)\b[^.!?]*$",
+                            prev_text,
+                            re.IGNORECASE,
+                        )
+                    )
+                )
+                open_parens = max(
+                    0,
+                    open_parens + line.text.count("(") - line.text.count(")"),
+                )
+                prev_text = line.text
+                if in_parenthetical or is_ref_continuation:
+                    continue
                 line_classification, _line_ranked = _classify_semantic_text(
                     line.text,
                     rules,

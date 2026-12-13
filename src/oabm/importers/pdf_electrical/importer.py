@@ -482,29 +482,30 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     SymbolRule(r"\b(?:EVSE|EVCS|CHARGER|(?:ELECTRIC\s+VEHICLE|EV)\s+CHARGING(?:\s+STATION)?)[A-Z0-9]*\b", "device", "evse", 0.98),
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b)"
-        r"(?!.*\bDUPLEX\s+(?:TELE(?:PHONE|COM)?|VOICE|DATA|TELE\s*/\s*DATA)\s+(?:OUTLET|RECEPTACLE|JACK)\b)"
-        r".*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",
+        r"(?!.*\bDOUBLE\s+DUPLEX\b)"
+        r"(?!.*\bDUPLEX\s+(?:TELE(?:PHONE|COM)?|VOICE|DATA|TELE\s*/\s*DATA)\s+(?:OUTLETS?|RECEPTACLES?|JACKS?)\b)"
+        r".*\bDUPLEX\b.*\b(?:(?:ELECTRICAL\s+)?OUTLETS?|RECEPTACLES?)\b",
         "device",
         "receptacle_duplex",
         1.0,
     ),
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b)"
-        r"(?!.*\b(?:QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\s+(?:TELE(?:PHONE|COM)?|VOICE|DATA|TELE\s*/\s*DATA)\s+(?:OUTLET|RECEPTACLE|JACK)\b)"
-        r".*\b(?:QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\b"
-        r".*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b",
+        r"(?!.*\b(?:DOUBLE\s+DUPLEX|QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\s+(?:TELE(?:PHONE|COM)?|VOICE|DATA|TELE\s*/\s*DATA)\s+(?:OUTLETS?|RECEPTACLES?|JACKS?)\b)"
+        r".*\b(?:DOUBLE\s+DUPLEX|QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\b"
+        r".*\b(?:(?:ELECTRICAL\s+)?OUTLETS?|RECEPTACLES?)\b",
         "device",
         "receptacle_quad",
         1.0,
     ),
     SymbolRule(
-        r"^(?!.*\bCOMBINATION\b).*\b(?:TELEPHONE|TELE\s*/\s*DATA|TELE/DATA|DATA)\b.*\bOUTLET\b",
+        r"^(?!.*\bCOMBINATION\b).*\b(?:TELEPHONE|TELE\s*/\s*DATA|TELE/DATA|DATA)\b.*\bOUTLETS?\b",
         "device",
         "data_outlet",
         1.0,
     ),
     SymbolRule(
-        r"\bCOMBINATION\b.*\b(?:OUTLET|RECEPTACLE)\b",
+        r"\bCOMBINATION\b.*\b(?:OUTLETS?|RECEPTACLES?)\b",
         "device",
         "combination_outlet",
         1.0,
@@ -528,7 +529,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         1.0,
     ),
     SymbolRule(
-        r"\b(?:CABLE\s+TV|CATV|TELEVISION)\b.*\bOUTLET\b",
+        r"^(?!.*\bCOMBINATION\b).*\b(?:CABLE\s+T\.?\s*V\.?|CATV|TELEVISION|T\.?V\.?)(?=\s|$|[,.;:/)-]).*\bOUTLETS?\b",
         "device",
         "catv_outlet",
         1.0,
@@ -550,8 +551,8 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     # telephone words name backboards, terminal boards and cabinets, so the
     # outlet rule is anchored to jack/outlet wording or a row-alone label.
     SymbolRule(
-        r"^(?!.*\b(?:BACKBOARD|BOARD|CABINET|RACK|CONDUIT|PANEL|STATION|CONTROL)\b)"
-        r".*\bTELEPHONE\b.*\b(?:OUTLET|JACK|RECEPTACLE|DROP)\b",
+        r"^(?!.*\b(?:COMBINATION|BACKBOARD|BOARD|CABINET|RACK|CONDUIT|PANEL|STATION|CONTROL)\b)"
+        r".*\bTELEPHONE\b.*\b(?:OUTLETS?|JACKS?|RECEPTACLES?|DROPS?)\b",
         "device",
         "data_outlet",
         0.95,
@@ -2656,6 +2657,10 @@ def _is_explicit_circuit_annotation(
         # Legacy explicit CKT/CIRCUIT callouts belong to the circuit-text and
         # topology paths; a load tag embedded in one is not a panel tag.
         return False
+    if re.search(r"(?:^|\s)[A-Z]\s*-\s*\d{1,2}\s*#\s*\d{4,}\b", text, re.IGNORECASE):
+        # Contractor license numbers in title blocks (e.g. ``C-10 #123456``)
+        # are never panel/circuit tags, even when a project has a panel ``C``.
+        return False
     if _match_concatenated_homerun_tags(text, recognized_panels) is not None:
         return True
     match = _HOMERUN_TAG_RE.search(text)
@@ -2673,6 +2678,11 @@ def _is_explicit_circuit_annotation(
     if len(cleaned) > 36 or len(cleaned.split()) > 3:
         return False
     if panel_tag in _NON_PANEL_PROSE_WORDS:
+        return False
+    if re.match(r"^\s*,\s*$", text[match.end("circuits") :]):
+        # Wrapped prose or equipment model numbers ending with a trailing comma
+        # (e.g. ``MDL-40,``) are not circuit annotations when the prefix is not
+        # a recognized panel; recognized panels still fail closed on ``LP-1,``.
         return False
     circuit_tokens = [item.strip() for item in match.group("circuits").split(",")]
     if any(len(tok) > 3 or (len(tok) > 1 and tok.startswith("0")) for tok in circuit_tokens):

@@ -4703,6 +4703,11 @@ def _label_excluded_source_context(
 # legends. A fixture's readable type tag is the semantic evidence; geometry
 # only confirms that the tag is attached to a fixture instance.
 _LIGHTING_TAG_RE = re.compile(r"^[A-Z]{1,2}(?:-?\d{1,2}(?:[A-Z]|-[A-Z]{1,2})?)?$", re.IGNORECASE)
+_RULED_SCHEDULE_TAG_RE = re.compile(r"^[A-Z]{2,3}(?:-[A-Z0-9]{1,4}){0,2}$", re.IGNORECASE)
+_NON_LIGHTING_TAG_WORDS = frozenset({
+    "ALL", "AND", "END", "FOR", "NEW", "NOT", "NOTE", "NOTES",
+    "OLD", "QTY", "REF", "SEE", "TAG", "TBD", "THE", "TOTAL", "TYPE", "YES",
+})
 # The tag narrows the candidates to one fixture type, so the power-device
 # margin rule reduces to its match minimum. The absolute floor only marks
 # where a shape is certainly not the prototype; it never confirms one.
@@ -10069,7 +10074,10 @@ def _lighting_rows_from_ruled_tables(
                     or len(set(source_ids)) != len(source_ids)):
                 return False
             cleaned_lines = [" ".join(str(line).split()) for line in raw_lines]
-            if any(not line for line in cleaned_lines) or " ".join(cleaned_lines) != value:
+            if any(not line for line in cleaned_lines) or (
+                " ".join(cleaned_lines) != value
+                and "".join("".join(line.split()) for line in cleaned_lines) != "".join(value.split())
+            ):
                 return False
             for line, source_id in zip(cleaned_lines, source_ids):
                 if source_id not in native:
@@ -10112,6 +10120,13 @@ def _lighting_rows_from_ruled_tables(
                     if line
                 ):
                     return first_tag
+        compact_ruled = _WHITESPACE_RUN_RE.sub("", raw_tag.strip().upper())
+        if (
+            compact_ruled
+            and compact_ruled not in _NON_LIGHTING_TAG_WORDS
+            and _RULED_SCHEDULE_TAG_RE.fullmatch(compact_ruled) is not None
+        ):
+            return compact_ruled
         return None
 
     for row_index in range(header_index + 1, len(rows)):
@@ -11461,8 +11476,13 @@ def _recognize_lighting(
     for observation in texts:
         if observation.element_id in claimed_text_ids:
             continue
+        page_tags = fixture_tags_by_page.get(observation.page, set())
         tag = _normalize_lighting_tag(observation.text)
-        if tag is None or tag not in fixture_tags_by_page.get(observation.page, set()):
+        if tag is None:
+            compact_candidate = _WHITESPACE_RUN_RE.sub("", observation.text.strip().upper())
+            if compact_candidate in page_tags:
+                tag = compact_candidate
+        if tag is None or tag not in page_tags:
             continue
         boxed_entry = boxed_tag_entries.get((observation.page, tag))
         if boxed_entry is not None and (observation.page, tag) not in category_bindings:

@@ -137,6 +137,13 @@ def extract_schedule_tables(
                                        if any(item.element_id == source_id
                                               and x0 <= item.x_pt <= x1
                                               for item in texts)]
+                        if len(matched) > 1:
+                            exact = [source_id for source_id in matched
+                                     if any(item.element_id == source_id
+                                            and _clean(item.text) == fragment
+                                            for item in texts)]
+                            if len(exact) == 1:
+                                matched = exact
                         return matched
 
                     parents = _find_line_parents(text)
@@ -154,6 +161,26 @@ def extract_schedule_tables(
                             if line_parents and len(set(line_parents)) == len(line_parents):
                                 parents = line_parents
                                 text_lines = raw_lines
+                    if not parents and text:
+                        compact_target = "".join(text.split())
+                        for y_pad_lo, y_pad_hi in ((1.0, 1.0), (0.5, -1.0), (0.0, -1.5)):
+                            interior = sorted(
+                                (
+                                    item for item in texts
+                                    if item.page == number
+                                    and x0 - 2.0 <= item.x_pt <= x1 + 2.0
+                                    and cell_bbox[1] - y_pad_lo <= item.y_pt <= cell_bbox[3] + y_pad_hi
+                                    and _clean(item.text)
+                                ),
+                                key=lambda item: (-round(item.y_pt, 1), item.x_pt, item.element_id),
+                            )
+                            if interior and "".join(
+                                "".join(_clean(item.text).split()) for item in interior
+                            ) == compact_target:
+                                parents = [item.element_id for item in interior]
+                                if len(interior) >= 2:
+                                    text_lines = [_clean(item.text) for item in interior]
+                                break
                     cell_dict: dict[str, Any] = {
                         "element_id": f"{table_id}:r{row_index}:c{column}",
                         "text": text,

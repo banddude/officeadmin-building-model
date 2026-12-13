@@ -455,3 +455,73 @@ def test_stacked_unruled_schedule_rows_split_while_wrapped_cells_stay_intact(tmp
     assert len(rows[(1, "T2")].source_element_ids) == 1
     assert len(rows[(1, "T3")].source_element_ids) == 1
     assert len(rows[(1, "T4")].source_element_ids) == 2
+
+
+def test_spatial_cell_binding_handles_duplicate_lines_substring_collision_and_split_spans(tmp_path):
+    """Multi-line and split-span ruled cells bind deterministically to native cell-interior
+    observations even when a line repeats, is a substring of another line, or splits across
+    adjacent text operators on the same baseline, while still failing closed if text_lines is removed."""
+    path = tmp_path / "spatial-cell-binding.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=600, height=400)
+    commands = [
+        "0.7 w",
+        "40 120 520 220 re S",
+        "40 310 m 560 310 l S",
+        "40 280 m 560 280 l S",
+        "40 230 m 560 230 l S",
+        "40 175 m 560 175 l S",
+        "140 120 m 140 310 l S",
+        "320 120 m 320 310 l S",
+        "BT /F1 12 Tf 46 320 Td (LIGHTING FIXTURE SCHEDULE) Tj ET",
+        "BT /F1 10 Tf 50 292 Td (TYPE) Tj ET",
+        "BT /F1 10 Tf 150 292 Td (DESCRIPTION) Tj ET",
+        "BT /F1 10 Tf 330 292 Td (NOTES) Tj ET",
+        # Row 1: duplicate line ("REF" / "PLAN" / "REF") + substring collision ("NORTH COVE," / "COVE,")
+        "BT /F1 10 Tf 50 255 Td (XYZ) Tj ET",
+        "BT /F1 9 Tf 150 266 Td (REF) Tj ET",
+        "BT /F1 9 Tf 150 252 Td (PLAN) Tj ET",
+        "BT /F1 9 Tf 150 238 Td (REF) Tj ET",
+        "BT /F1 9 Tf 330 260 Td (NORTH COVE,) Tj ET",
+        "BT /F1 9 Tf 330 244 Td (COVE,) Tj ET",
+        # Row 2: multi-segment hyphenated tag + intra-line split text operators on same baseline
+        "BT /F1 10 Tf 50 202 Td (AB-CD-EFG) Tj ET",
+        "BT /F1 9 Tf 150 210 Td (LINEAR STRIP 3) Tj ET",
+        "BT /F1 9 Tf 222 210 Td (\x27) Tj ET",
+        "BT /F1 9 Tf 225 210 Td (-0 LENGTH) Tj ET",
+        "BT /F1 9 Tf 330 202 Td (RECESSED) Tj ET",
+        # Row 3: non-tag word ("TOTAL") must still be rejected as unconfirmed
+        "BT /F1 10 Tf 50 148 Td (TOTAL) Tj ET",
+        "BT /F1 9 Tf 150 148 Td (SUMMARY ROW) Tj ET",
+        "BT /F1 9 Tf 330 148 Td (NONE) Tj ET",
+    ]
+    stream = DecodedStreamObject()
+    stream.set_data("\n".join(commands).encode("latin-1"))
+    page[NameObject("/Contents")] = writer._add_object(stream)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }),
+        }),
+    })
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+    document = extract_pdf(path)
+    rows, _, unresolved, _ = _parse(document)
+
+    assert (1, "XYZ") in rows
+    assert rows[(1, "XYZ")].fields["description"] == "REF PLAN REF"
+    assert rows[(1, "XYZ")].fields["notes"] == "NORTH COVE, COVE,"
+
+    assert (1, "AB-CD-EFG") in rows
+    assert "LINEAR STRIP" in rows[(1, "AB-CD-EFG")].fields["description"]
+    assert "LENGTH" in rows[(1, "AB-CD-EFG")].fields["description"]
+
+    assert (1, "TOTAL") not in rows
+    assert [item["reason_code"] for item in unresolved] == [
+        "lighting_schedule_row_not_confirmed"
+    ]

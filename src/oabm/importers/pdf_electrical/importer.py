@@ -5490,14 +5490,20 @@ def _cluster_match_score(
             return 0.0
     if p_min >= 3.0 and c_min < 0.5:
         return 0.0
+    if len(prototype.vectors) >= 10 and p_min >= 4.0 and c_min > 0.0:
+        min_scale_ratio = c_min / p_min
+        if min_scale_ratio < 0.35 or min_scale_ratio > 2.5:
+            return 0.0
     p_strokes = len(prototype.vectors)
     c_strokes = len(cluster.vectors)
     if p_strokes >= 10 and c_strokes <= 4:
         return 0.0
+    if p_strokes >= 20 and c_strokes * 4 < p_strokes:
+        return 0.0
     if p_strokes <= 6 and (c_strokes >= 16 or (p_strokes >= 4 and c_strokes <= 2)):
         return 0.0
     if (
-        c_strokes == 4
+        c_strokes <= 8
         and cluster.stripped_text_tags
         and not prototype.stripped_text_tags
         and all(tag.isdigit() for tag in cluster.stripped_text_tags)

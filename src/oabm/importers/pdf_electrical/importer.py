@@ -616,7 +616,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.96,
     ),
     SymbolRule(r"\b(?:DISCONNECT|DISC)\b", "device", "disconnect", 0.92),
-    SymbolRule(r"\b(?:SWITCH|SW)\b", "device", "switch", 0.75),
+    SymbolRule(r"(?:\bSWITCH\b|(?<![A-Z0-9-])SW(?![A-Z0-9-]))", "device", "switch", 0.75),
     # Dimmer racks, panels, and motion-sensing controls are not plain switch legend rows.
     SymbolRule(
         r"^(?!.*\b(?:RACK|PANEL|BOARD|CABINET|CONTROL|STATION)\b)"
@@ -627,7 +627,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.9,
     ),
     # Bare "SW" is intentionally ambiguous without a legend.
-    SymbolRule(r"\bSW\b", "equipment", "switchboard", 0.75),
+    SymbolRule(r"(?<![A-Z0-9-])SW(?![A-Z0-9-])", "equipment", "switchboard", 0.75),
 )
 
 
@@ -7294,10 +7294,115 @@ def _cluster_opaque_vectors_with_wiring_separation(
         symbol_vectors = [
             v for v in page_vectors if weights_by_id[v.element_id] not in wiring_weights
         ]
-        clusters.extend(_cluster_small_vector_glyphs(symbol_vectors))
-        clusters.extend(_cluster_small_vector_glyphs(wiring_vectors))
+        symbol_clusters = list(_cluster_small_vector_glyphs(symbol_vectors))
+        wiring_clusters = list(_cluster_small_vector_glyphs(wiring_vectors))
+        clusters.extend(
+            _recombine_concentric_multiweight_clusters(
+                symbol_clusters,
+                wiring_clusters,
+            )
+        )
 
     return tuple(clusters)
+
+
+def _bbox_contains(
+    outer: tuple[float, float, float, float],
+    inner: tuple[float, float, float, float],
+    *,
+    tol: float = 0.5,
+) -> bool:
+    return (
+        outer[0] - tol <= inner[0]
+        and inner[2] <= outer[2] + tol
+        and outer[1] - tol <= inner[1]
+        and inner[3] <= outer[3] + tol
+    )
+
+
+def _recombine_concentric_multiweight_clusters(
+    symbol_clusters: Sequence[_VectorCluster],
+    wiring_clusters: Sequence[_VectorCluster],
+) -> tuple[_VectorCluster, ...]:
+    """Recombine compact multi-weight glyph layers split by wiring separation.
+
+    Wiring separation prevents oversized thick-stroke homerun chains from
+    swallowing adjacent thin symbols. Once oversized wiring chains have been
+    discarded by ``_cluster_small_vector_glyphs``, a remaining compact glyph
+    cluster from ``wiring_clusters`` that is concentrically contained within
+    (or concentrically contains) a compact glyph cluster from
+    ``symbol_clusters`` belongs to the same multi-weight symbol (for example,
+    thin crosshairs plus a heavier outline and filled core).
+    """
+    if not symbol_clusters or not wiring_clusters:
+        return (*symbol_clusters, *wiring_clusters)
+
+    cell_size = 48.0
+    symbol_grid: dict[tuple[int, int], list[int]] = {}
+    for s_idx, s_cluster in enumerate(symbol_clusters):
+        if not _is_glyph_cluster(s_cluster):
+            continue
+        gx = int(s_cluster.center_pt[0] // cell_size)
+        gy = int(s_cluster.center_pt[1] // cell_size)
+        symbol_grid.setdefault((gx, gy), []).append(s_idx)
+
+    if not symbol_grid:
+        return (*symbol_clusters, *wiring_clusters)
+
+    merged_into_symbol: dict[int, list[_VectorCluster]] = {}
+    consumed_wiring: set[int] = set()
+
+    for w_idx, w_cluster in enumerate(wiring_clusters):
+        if not _is_glyph_cluster(w_cluster):
+            continue
+        w_w = w_cluster.bbox_pt[2] - w_cluster.bbox_pt[0]
+        w_h = w_cluster.bbox_pt[3] - w_cluster.bbox_pt[1]
+        gx = int(w_cluster.center_pt[0] // cell_size)
+        gy = int(w_cluster.center_pt[1] // cell_size)
+        best_s_idx: int | None = None
+        best_dist = float("inf")
+        for nx in (gx - 1, gx, gx + 1):
+            for ny in (gy - 1, gy, gy + 1):
+                for s_idx in symbol_grid.get((nx, ny), ()):
+                    s_cluster = symbol_clusters[s_idx]
+                    if len(s_cluster.vectors) > 2 or not _bbox_contains(
+                        s_cluster.bbox_pt, w_cluster.bbox_pt
+                    ):
+                        continue
+                    if (
+                        w_w > (s_cluster.bbox_pt[2] - s_cluster.bbox_pt[0]) * 0.75
+                        or w_h > (s_cluster.bbox_pt[3] - s_cluster.bbox_pt[1]) * 0.75
+                    ):
+                        continue
+                    s_w = s_cluster.bbox_pt[2] - s_cluster.bbox_pt[0]
+                    s_h = s_cluster.bbox_pt[3] - s_cluster.bbox_pt[1]
+                    max_span = max(s_w, s_h, w_w, w_h, 1.0)
+                    dx = abs(w_cluster.center_pt[0] - s_cluster.center_pt[0])
+                    dy = abs(w_cluster.center_pt[1] - s_cluster.center_pt[1])
+                    if dx > max_span * 0.35 or dy > max_span * 0.35:
+                        continue
+                    dist = math.hypot(dx, dy)
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_s_idx = s_idx
+        if best_s_idx is not None:
+            merged_into_symbol.setdefault(best_s_idx, []).append(w_cluster)
+            consumed_wiring.add(w_idx)
+
+    result: list[_VectorCluster] = []
+    for s_idx, s_cluster in enumerate(symbol_clusters):
+        attached = merged_into_symbol.get(s_idx)
+        if not attached:
+            result.append(s_cluster)
+            continue
+        combined_vectors = list(s_cluster.vectors)
+        for w_cluster in attached:
+            combined_vectors.extend(w_cluster.vectors)
+        result.append(_make_vector_cluster(tuple(combined_vectors)))
+    for w_idx, w_cluster in enumerate(wiring_clusters):
+        if w_idx not in consumed_wiring:
+            result.append(w_cluster)
+    return tuple(result)
 
 
 def _glyph_clusters(

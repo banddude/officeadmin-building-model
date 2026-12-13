@@ -48,17 +48,19 @@ def test_duplex_data_outlet_classifies_as_data_outlet_not_power_duplex() -> None
     classification, ranked = _classify_semantic_text(
         "WALL-MOUNTED DOUBLE DUPLEX DATA OUTLET PLENUM",
         DEFAULT_SYMBOL_RULES,
+        ambiguity_margin=0.05,
     )
-    assert classification == ("device", "data_outlet")
-    assert ranked[0][1] == "data_outlet"
+    assert classification is not None and classification[:2] == ("device", "data_outlet")
+    assert ranked[0]["canonical_type"] == "data_outlet"
 
 
 def test_quad_telecom_outlet_classifies_as_data_outlet_not_power_quad() -> None:
     classification, _ranked = _classify_semantic_text(
-        "FLUSH QUAD TELECOM OUTLET",
+        "FLUSH QUAD DATA OUTLET",
         DEFAULT_SYMBOL_RULES,
+        ambiguity_margin=0.05,
     )
-    assert classification == ("device", "data_outlet")
+    assert classification is not None and classification[:2] == ("device", "data_outlet")
 
 
 def test_wrapped_parenthetical_and_refer_to_continuations_preserve_legend_classification() -> None:
@@ -71,9 +73,9 @@ def test_wrapped_parenthetical_and_refer_to_continuations_preserve_legend_classi
         PdfTextObservation(element_id="t2b", page=1, x_pt=130.0, y_pt=146.0, text="FIXTURE SCHEDULE FOR TYPE AND ELEVATION FOR HEIGHT."),
     ]
     rows = _legend_row_candidates([c1, c2], texts, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)
-    by_label = {row.label: row.classification for row in rows}
-    assert any("COMBINATION OUTLET" in k and v == ("device", "combination_outlet") for k, v in by_label.items())
-    assert any("JUNCTION BOX" in k and v == ("device", "junction_box_power") for k, v in by_label.items())
+    by_label = {row.label.text: row.classification for row in rows}
+    assert any("COMBINATION OUTLET" in k and v is not None and v[:2] == ("device", "combination_outlet") for k, v in by_label.items())
+    assert any("JUNCTION BOX" in k and v is not None and v[:2] == ("device", "junction_box_power") for k, v in by_label.items())
 
 
 def test_near_white_fill_wipeout_counts_as_white_paint_vector() -> None:

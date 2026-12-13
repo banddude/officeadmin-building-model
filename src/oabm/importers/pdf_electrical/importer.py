@@ -1869,10 +1869,18 @@ def extract_pdf(path: str | Path, *, source_id: str | None = None) -> PdfElectri
 
     from .schedule_tables import extract_schedule_tables
 
+    texts_by_page_for_tables: dict[int, list[PdfTextObservation]] = {}
+    for item in texts:
+        texts_by_page_for_tables.setdefault(item.page, []).append(item)
     schedule_tables = extract_schedule_tables(
         pdf_path, texts=texts,
-        headings=[item for item in texts
-                  if _lighting_heading_kind(item) == "fixture_schedule"],
+        headings=[
+            item for item in texts
+            if _lighting_heading_kind(item) == "fixture_schedule"
+            and not _is_non_schedule_heading_context(
+                item, texts_by_page_for_tables.get(item.page, ())
+            )
+        ],
     )
     for page, tables in schedule_tables.items():
         page_provenance[page] = {
@@ -9834,6 +9842,11 @@ def _lighting_heading_kind(
     normalized = _normalize_legend_alias(observation.text)
     if re.match(r"^(?:REFER\s+TO|SEE|PER)\b", normalized):
         return None
+    if re.search(
+        r"\b(?:(?:ON|AT|PER|SEE)\s+SHEET|REFER\s+TO|FOR\s+ADDITIONAL)\b",
+        normalized,
+    ):
+        return None
     words = set(normalized.split())
     # A named room qualifies the location, not the drawing discipline. Keep
     # explicit trade headings excluded, including mixed/ambiguous headings.
@@ -9865,6 +9878,37 @@ def _lighting_heading_kind(
     if "LEGEND" in words and (has_lighting_cue or (allow_rcp_legend and has_rcp_cue)):
         return "lighting_legend"
     return None
+
+
+_TITLE_BLOCK_CUE_RE = re.compile(
+    r"\b(?:DRAWING\s+NUMBER|SHEET\s+NUMBER|SHEET\s+TITLE|DRAWN\s+BY|CHECKED\s+BY|PROJECT\s+(?:NO|NUMBER)|ISSUE\s+DATE)\b",
+    re.IGNORECASE,
+)
+_WRAPPED_REF_ABOVE_RE = re.compile(
+    r"(?:^(?:REFER\s+TO|SEE|PER)\b|\b(?:REFER\s+TO|SEE|PER)\s*$)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_schedule_heading_context(
+    heading: PdfTextObservation,
+    page_texts: Sequence[PdfTextObservation],
+) -> bool:
+    """Return True when a schedule-like heading sits in a wrapped reference note or title block."""
+    max_line_gap = max(32.0, (heading.font_size_pt or 12.0) * 2.5)
+    for other in page_texts:
+        if other.element_id == heading.element_id or other.page != heading.page:
+            continue
+        dx = abs(other.x_pt - heading.x_pt)
+        dy_above = other.y_pt - heading.y_pt
+        if 0.0 < dy_above <= max_line_gap and dx <= 120.0:
+            other_norm = _normalize_legend_alias(other.text)
+            if _WRAPPED_REF_ABOVE_RE.search(other_norm):
+                return True
+        if dx <= 220.0 and abs(other.y_pt - heading.y_pt) <= 120.0:
+            if _TITLE_BLOCK_CUE_RE.search(other.text):
+                return True
+    return False
 
 
 def _lighting_legend_vertical_span_pt(
@@ -10130,11 +10174,17 @@ def _detect_lighting_fixture_schedules(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
+    texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for observation in texts:
+        texts_by_page.setdefault(observation.page, []).append(observation)
     headings = sorted(
         (
             observation
             for observation in texts
             if _lighting_heading_kind(observation) == "fixture_schedule"
+            and not _is_non_schedule_heading_context(
+                observation, texts_by_page.get(observation.page, ())
+            )
         ),
         key=lambda item: (item.page, -item.y_pt, item.x_pt, item.element_id),
     )

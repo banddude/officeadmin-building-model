@@ -246,3 +246,59 @@ def test_architectural_lighting_schedule_retains_explicit_lighting_scope():
     assert not problems
     assert rows[(1, "A")].fields["description"] == "WALL LIGHT"
     assert bases[(1, "A")]["tier"] == "document_unique_exact_tag"
+
+
+def test_cross_sheet_schedule_association_matches_ruled_schedule_tag_variants(tmp_path):
+    """Confirmed 3-letter and multi-segment hyphenated tags from a ruled lighting fixture
+    schedule associate with matching field callouts on a separate lighting plan page."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    from oabm.importers.pdf_electrical.importer import extract_pdf, import_document
+
+    path = tmp_path / "cross-sheet-tag-variants.pdf"
+    writer = PdfWriter()
+
+    def _add_page(commands: list[str]) -> None:
+        page = writer.add_blank_page(width=600, height=400)
+        stream = DecodedStreamObject()
+        stream.set_data("\n".join(commands).encode("latin-1"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({
+                NameObject("/F1"): DictionaryObject({
+                    NameObject("/Type"): NameObject("/Font"),
+                    NameObject("/Subtype"): NameObject("/Type1"),
+                    NameObject("/BaseFont"): NameObject("/Helvetica"),
+                }),
+            }),
+        })
+
+    # Page 1: Lighting plan with 3-letter and multi-segment hyphenated callouts
+    _add_page([
+        "BT /F1 12 Tf 46 360 Td (E-101 LIGHTING PLAN) Tj ET",
+        "BT /F1 10 Tf 120 220 Td (XYZ) Tj ET",
+        "BT /F1 10 Tf 260 220 Td (AB-CD-EFG) Tj ET",
+    ])
+    # Page 2: Ruled lighting fixture schedule defining those tags
+    _add_page([
+        "0.7 w",
+        "40 160 520 180 re S",
+        "40 310 m 560 310 l S",
+        "40 280 m 560 280 l S",
+        "40 220 m 560 220 l S",
+        "140 160 m 140 310 l S",
+        "BT /F1 12 Tf 46 320 Td (LIGHTING FIXTURE SCHEDULE) Tj ET",
+        "BT /F1 10 Tf 50 292 Td (TYPE) Tj ET",
+        "BT /F1 10 Tf 150 292 Td (DESCRIPTION) Tj ET",
+        "BT /F1 10 Tf 50 248 Td (XYZ) Tj ET",
+        "BT /F1 10 Tf 150 248 Td (RECESSED LINEAR SLOT) Tj ET",
+        "BT /F1 10 Tf 50 188 Td (AB-CD-EFG) Tj ET",
+        "BT /F1 10 Tf 150 188 Td (CEILING DISPLAY TRACK) Tj ET",
+    ])
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+    model = import_document(extract_pdf(path))
+    lr = model.attributes["pdf_electrical"]["lighting_recognition"]
+    assoc_tags = sorted(item["fixture_tag"] for item in lr["schedule_associations"])
+    assert assoc_tags == ["AB-CD-EFG", "XYZ"]

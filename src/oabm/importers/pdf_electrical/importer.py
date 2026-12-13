@@ -4096,8 +4096,8 @@ _LEGEND_TABLE_COLUMN_TOLERANCE_PT = 24.0
 _LEGEND_TABLE_LABEL_COLUMN_TOLERANCE_PT = 48.0
 _LEGEND_TABLE_ROW_GAP_PT = 84.0
 _LEGEND_TABLE_MIN_ROWS = 3
-_LEGEND_MAX_LABEL_CHARS = 72
-_LEGEND_MAX_LABEL_WORDS = 12
+_LEGEND_MAX_LABEL_CHARS = 105
+_LEGEND_MAX_LABEL_WORDS = 18
 _LEGEND_SECTION_HEADING_MAX_CHARS = 80
 _LEGEND_SECTION_HEADING_MAX_WORDS = 8
 _LEGEND_HEADER_ROW_VERTICAL_TOLERANCE_PT = 10.0
@@ -4266,6 +4266,10 @@ _LEGEND_REFERENCE_PREFIX_RE = re.compile(
 )
 _LEGEND_REFERENCE_CUE_RE = re.compile(
     r"\b(?:SEE|REFER(?:\s+TO)?|REFERENCE|LEGEND\s+(?:ON|AT|SHEET))\b",
+    re.IGNORECASE,
+)
+_LEGEND_INLINE_REFERENCE_RE = re.compile(
+    r"\b(?:SEE|REFER(?:\s+TO)?|REFERENCE)\b[^.]*\b(?:LEGEND|SYMBOLS?)\b|\bLEGEND\s+(?:ON|AT|SHEET)\b",
     re.IGNORECASE,
 )
 _FIELD_STATUS_RE = re.compile(r"^\s*(?P<status>[ENR])\s*$", re.IGNORECASE)
@@ -7573,7 +7577,7 @@ def _is_short_legend_label(observation: PdfTextObservation) -> bool:
         return False
     if _is_legend_heading(observation):
         return False
-    if _LEGEND_REFERENCE_CUE_RE.search(text):
+    if _LEGEND_REFERENCE_PREFIX_RE.search(text) or _LEGEND_INLINE_REFERENCE_RE.search(text):
         return False
     if _LEGEND_SHEET_ID_RE.fullmatch(text.strip()):
         return False

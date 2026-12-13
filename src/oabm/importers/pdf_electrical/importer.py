@@ -8289,12 +8289,28 @@ def _legend_row_candidates(
                         )
                     )
                 )
+                dangling_clause_re = (
+                    r"\b(?:WITH|AND|OR|OF|FOR|TO|PER)\s*(?:\(\d+\)\s*)?"
+                    r"(?:(?:DUPLEX|GFCI|GFI|QUAD|QUADRUPLEX|SINGLE|DOUBLE|"
+                    r"SEPARATELY|INDEPENDENTLY|DEDICATED|CONTROLLED|"
+                    r"WEATHERPROOF|SWITCHED|EMERGENCY|ISOLATED)\s*)?$"
+                )
                 is_clause_continuation = (
                     line_idx > 0
                     and bool(
                         re.search(
-                            r"\b(?:WITH|AND|OR|OF|FOR|TO|PER)\s*(?:\(\d+\)\s*)?$",
+                            dangling_clause_re,
                             prev_text.strip(),
+                            re.IGNORECASE,
+                        )
+                    )
+                )
+                is_incomplete_clause_lead = (
+                    line_idx + 1 < len(block)
+                    and bool(
+                        re.search(
+                            dangling_clause_re,
+                            line.text.strip(),
                             re.IGNORECASE,
                         )
                     )
@@ -8304,7 +8320,12 @@ def _legend_row_candidates(
                     open_parens + line.text.count("(") - line.text.count(")"),
                 )
                 prev_text = line.text
-                if in_parenthetical or is_ref_continuation or is_clause_continuation:
+                if (
+                    in_parenthetical
+                    or is_ref_continuation
+                    or is_clause_continuation
+                    or is_incomplete_clause_lead
+                ):
                     continue
                 line_classification, _line_ranked = _classify_semantic_text(
                     line.text,

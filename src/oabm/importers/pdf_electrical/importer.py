@@ -561,7 +561,9 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     # FIRE ALARM speakers are notification appliances, and a volume control
     # is not the speaker device itself.
     SymbolRule(
-        r"^(?!.*\b(?:FIRE\s+ALARM|VOLUME|CONTROL|STATION|PANEL|RACK|BOARD|CABINET)\b)"
+        r"^(?!.*\b(?:FIRE\s+ALARM|STATION|PANEL|RACK|BOARD|CABINET)\b)"
+        r"(?!.*\b(?<!INDICATES\s)(?<!DENOTES\s)VOLUME\b)"
+        r"(?!.*\b(?<!VOLUME\s)CONTROL\b)"
         r".*\bSPEAKER\b",
         "device",
         "speaker",
@@ -589,8 +591,8 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
     # "RECESSED" is not a receptacle abbreviation.
     SymbolRule(
         r"^(?!.*\bCOMBINATION\b)"
-        r"(?!.*\bSPECIAL\s+PURPOSE\s+(?:OUTLET|RECEPTACLE)\b)"
-        r"(?!.*\b(?:DUPLEX|QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\b.*\b(?:(?:ELECTRICAL\s+)?OUTLET|RECEPTACLE)\b)"
+        r"(?!.*\bSPECIAL\s+PURPOSE\s+(?:OUTLETS?|RECEPTACLES?)\b)"
+        r"(?!.*\b(?:DOUBLE\s+DUPLEX|DUPLEX|QUADRUPLEX|QUADRUPLE|QUAD|FOURPLEX|FOUR-PLEX)\b.*\b(?:(?:ELECTRICAL\s+)?OUTLETS?|RECEPTACLES?)\b)"
         r".*\b(?:GFCI|GFI|RECEPTACLE|RECEPT|DUPLEX|REC(?!ESS))[A-Z0-9]*\b",
         "device",
         "receptacle",
@@ -8287,12 +8289,22 @@ def _legend_row_candidates(
                         )
                     )
                 )
+                is_clause_continuation = (
+                    line_idx > 0
+                    and bool(
+                        re.search(
+                            r"\b(?:WITH|AND|OR|OF|FOR|TO|PER)\s*(?:\(\d+\)\s*)?$",
+                            prev_text.strip(),
+                            re.IGNORECASE,
+                        )
+                    )
+                )
                 open_parens = max(
                     0,
                     open_parens + line.text.count("(") - line.text.count(")"),
                 )
                 prev_text = line.text
-                if in_parenthetical or is_ref_continuation:
+                if in_parenthetical or is_ref_continuation or is_clause_continuation:
                     continue
                 line_classification, _line_ranked = _classify_semantic_text(
                     line.text,

@@ -1,0 +1,120 @@
+from __future__ import annotations
+
+from oabm.importers.pdf_electrical.importer import (
+    PdfElectricalDocument,
+    PdfTextObservation,
+    PdfVectorPathObservation,
+    _is_explicit_circuit_annotation,
+    import_document,
+)
+
+
+def _triangle_arrow(element_id: str, page: int, x: float, y: float) -> PdfVectorPathObservation:
+    return PdfVectorPathObservation(
+        element_id=element_id,
+        page=page,
+        points_pt=((x, y), (x - 6.0, y - 2.5), (x - 6.0, y + 2.5), (x, y)),
+        closed=True,
+    )
+
+
+def _stem(element_id: str, page: int, x0: float, y0: float, x1: float, y1: float) -> PdfVectorPathObservation:
+    return PdfVectorPathObservation(
+        element_id=element_id,
+        page=page,
+        points_pt=((x0, y0), (x1, y1)),
+        closed=False,
+    )
+
+
+def test_electrical_rating_strings_are_not_explicit_circuit_annotations() -> None:
+    assert not _is_explicit_circuit_annotation("480V-120/208V", recognized_panels=set())
+    assert not _is_explicit_circuit_annotation("240V-120V", recognized_panels=set())
+    assert not _is_explicit_circuit_annotation("100A-3", recognized_panels=set())
+    assert not _is_explicit_circuit_annotation("75KVA-1", recognized_panels=set())
+    assert _is_explicit_circuit_annotation("LP-1,3", recognized_panels={"LP"})
+    assert _is_explicit_circuit_annotation("UP-1", recognized_panels=set())
+
+
+def test_legend_only_sheet_skips_sample_homeruns_and_circuit_tags() -> None:
+    doc = PdfElectricalDocument(
+        source_id="legend-only-circuit-skip",
+        page_count=1,
+        texts=(
+            PdfTextObservation(
+                element_id="t_title",
+                page=1,
+                text="ELECTRICAL SYMBOLS & ABBREVIATIONS",
+                x_pt=400.0,
+                y_pt=760.0,
+                font_size_pt=14.0,
+            ),
+            PdfTextObservation(
+                element_id="t_hdr",
+                page=1,
+                text="SYMBOL LEGEND",
+                x_pt=100.0,
+                y_pt=680.0,
+                font_size_pt=10.0,
+            ),
+            PdfTextObservation(
+                element_id="t_sample_tag",
+                page=1,
+                text="P-1,3,5",
+                x_pt=120.0,
+                y_pt=640.0,
+                font_size_pt=8.0,
+            ),
+            PdfTextObservation(
+                element_id="t_sample_desc",
+                page=1,
+                text="HOMERUN TO PANELBOARD",
+                x_pt=160.0,
+                y_pt=640.0,
+                font_size_pt=8.0,
+            ),
+            PdfTextObservation(
+                element_id="t_sheet_ref",
+                page=1,
+                text="ED-1",
+                x_pt=120.0,
+                y_pt=580.0,
+                font_size_pt=8.0,
+            ),
+        ),
+        vectors=(
+            _triangle_arrow("v_arr", 1, 108.0, 640.0),
+            _stem("v_stem", 1, 102.0, 640.0, 80.0, 640.0),
+        ),
+    )
+    model = import_document(doc)
+    unresolved_circuits = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    assert unresolved_circuits == []
+
+
+def test_transformer_voltage_rating_on_diagram_does_not_emit_unresolved_circuit() -> None:
+    doc = PdfElectricalDocument(
+        source_id="diagram-voltage-rating",
+        page_count=1,
+        texts=(
+            PdfTextObservation(
+                element_id="t_title",
+                page=1,
+                text="ELECTRICAL SINGLE LINE DIAGRAM",
+                x_pt=400.0,
+                y_pt=760.0,
+                font_size_pt=14.0,
+            ),
+            PdfTextObservation(
+                element_id="t_volt",
+                page=1,
+                text="480V-120/208V",
+                x_pt=200.0,
+                y_pt=500.0,
+                font_size_pt=8.0,
+            ),
+        ),
+    )
+    model = import_document(doc)
+    unresolved_circuits = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    assert unresolved_circuits == []

@@ -2681,6 +2681,10 @@ def _is_explicit_circuit_annotation(
         return False
     if panel_tag in _NON_PANEL_PROSE_WORDS:
         return False
+    if re.fullmatch(r"\d+(?:\.\d+)?(?:V|KV|KVA|VA|A|W|KW|HZ)", panel_tag, re.IGNORECASE):
+        # Electrical ratings (e.g. ``480V-120/208V``, ``100A-3``) are never
+        # panel/circuit tags when the rating token is not a recognized panel.
+        return False
     if re.match(r"^\s*,\s*$", text[match.end("circuits") :]):
         # Wrapped prose or equipment model numbers ending with a trailing comma
         # (e.g. ``MDL-40,``) are not circuit annotations when the prefix is not
@@ -16228,8 +16232,30 @@ class ElectricalPdfImporter:
                     parent[left_root] = right_root
             return None
 
+        circuit_legend_only_pages = _legend_only_pages(
+            texts,
+            {
+                int(region["page"])
+                for region in legend_recognition.get("regions", ())
+                if isinstance(region, Mapping) and "page" in region
+            }
+            or selected_page_numbers,
+        )
+        circuit_excluded_text_ids = schedule_text_ids | legend_text_ids
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
+            if arrowhead.page in circuit_legend_only_pages:
+                continue
+            arrow_frame_box = legend_frame_boxes.get(arrowhead.page)
+            if arrow_frame_box is not None:
+                ab = _vector_bbox(arrowhead)
+                ax = (ab[0] + ab[2]) / 2.0
+                ay = (ab[1] + ab[3]) / 2.0
+                if (
+                    arrow_frame_box[0] <= ax <= arrow_frame_box[2]
+                    and arrow_frame_box[1] <= ay <= arrow_frame_box[3]
+                ):
+                    continue
             seeds = [
                 index
                 for index in circuit_neighbors_of_path(
@@ -16492,7 +16518,7 @@ class ElectricalPdfImporter:
             homerun_arrowheads,
             snap_tolerance_pt,
             texts,
-            schedule_text_ids,
+            circuit_excluded_text_ids,
             set(recognized_panels),
             self.topology_annotation_radius_pt,
             rejected_branch_vector_ids,
@@ -16508,7 +16534,8 @@ class ElectricalPdfImporter:
                 for observation in texts:
                     if (
                         observation.page != component[0].page
-                        or observation.element_id in schedule_text_ids
+                        or observation.page in circuit_legend_only_pages
+                        or observation.element_id in circuit_excluded_text_ids
                         or not _is_explicit_circuit_annotation(
                             observation.text,
                             recognized_panels=recognized_panels,
@@ -16648,7 +16675,8 @@ class ElectricalPdfImporter:
                     observation
                     for observation in texts
                     if observation.page == page
-                    and observation.element_id not in schedule_text_ids
+                    and observation.page not in circuit_legend_only_pages
+                    and observation.element_id not in circuit_excluded_text_ids
                     and _point_within_component_distance_pt(
                         (observation.x_pt, observation.y_pt),
                         component,
@@ -16814,7 +16842,8 @@ class ElectricalPdfImporter:
         for observation in texts:
             if (
                 observation.element_id in consumed_explicit_tag_ids
-                or observation.element_id in schedule_text_ids
+                or observation.page in circuit_legend_only_pages
+                or observation.element_id in circuit_excluded_text_ids
                 or not _is_explicit_circuit_annotation(
                     observation.text,
                     recognized_panels=recognized_panels,

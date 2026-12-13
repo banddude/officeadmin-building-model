@@ -506,7 +506,7 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         1.0,
     ),
     SymbolRule(
-        r"\b(?:ELECTRICAL|POWER)\s+(?:J-?BOX|JUNCTION\s+BOX)\b",
+        r"\b(?:ELECTRICAL|POWER)(?:\s+(?:IN-?FEED|FEED))?\s+(?:J-?BOX|JUNCTION\s+BOX)\b",
         "device",
         "junction_box_power",
         1.0,
@@ -3396,6 +3396,28 @@ def _classify_semantic_text(
     if not ranked:
         return None, []
     if len(ranked) > 1 and ranked[0]["confidence"] - ranked[1]["confidence"] <= ambiguity_margin:
+        sentence_parts = re.split(r"(?<=[A-Z0-9]{2})\.\s+", semantic.strip(), maxsplit=1)
+        if len(sentence_parts) == 2 and sentence_parts[0] != semantic.strip():
+            lead_cls, lead_ranked = _classify_semantic_text(
+                sentence_parts[0],
+                rules,
+                ambiguity_margin=ambiguity_margin,
+            )
+            if lead_cls is not None:
+                return lead_cls, lead_ranked
+        if (
+            re.search(r"\bFLOOR\b", semantic, re.IGNORECASE)
+            and ("device", "data_outlet") in matches
+            and any(
+                ("device", power_type) in matches
+                for power_type in ("receptacle_duplex", "receptacle_quad", "receptacle")
+            )
+        ):
+            combo = ("device", "combination_outlet", 1.0)
+            return combo, [
+                {"entity_kind": "device", "canonical_type": "combination_outlet", "confidence": 1.0},
+                *ranked,
+            ]
         return None, ranked
     top = ranked[0]
     return (

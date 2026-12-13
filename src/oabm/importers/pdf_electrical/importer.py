@@ -11267,11 +11267,20 @@ def _recognize_lighting(
     legend_metadata.extend(category_metadata)
     from .schedule_applicability import resolve_schedule_associations
 
+    known_schedule_tags = {tag for _, tag in schedules}
+
+    def _normalize_tag_for_schedule_association(value: str) -> str | None:
+        direct = _normalize_lighting_tag(value)
+        if direct is not None:
+            return direct
+        compact = _WHITESPACE_RUN_RE.sub("", value.strip().upper())
+        return compact if compact in known_schedule_tags else None
+
     applicable_schedules, schedule_associations, association_unresolved = resolve_schedule_associations(
         texts=texts, schedules=schedules, metadata=schedule_metadata,
         problems=schedule_unresolved,
         excluded_text_ids=set(schedule_text_ids) | set(legend_text_ids),
-        normalize_tag=_normalize_lighting_tag,
+        normalize_tag=_normalize_tag_for_schedule_association,
     )
     claimed_text_ids = set(schedule_text_ids) | set(legend_text_ids)
     claimed_vector_ids = {

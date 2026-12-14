@@ -307,3 +307,32 @@ def test_is_symmetric_isosceles_arrowhead_rejects_right_and_sliver_triangles() -
     assert not _is_symmetric_isosceles_arrowhead(((0.0, 0.0), (20.0, 3.8), (0.0, 3.8)))
     # Sliver obtuse triangle (t_proj < 0)
     assert not _is_symmetric_isosceles_arrowhead(((0.0, 0.0), (15.0, -4.0), (0.0, 1.5)))
+
+
+def test_homerun_arrowhead_apex_rejects_near_right_angle_and_asymmetric_corners() -> None:
+    # Symmetric acute V arrowhead (~45 deg opening angle) is accepted
+    acute_v = PdfVectorPathObservation(
+        page=1,
+        points_pt=((92.0, 97.0), (100.0, 100.0), (92.0, 103.0)),
+        closed=False,
+        element_id="p1:acute_v",
+    )
+    assert _homerun_arrowhead_apex(acute_v) == (100.0, 100.0)
+
+    # Near-90-degree architectural corner (86 deg opening angle, symmetric legs) is rejected
+    near_right_corner = PdfVectorPathObservation(
+        page=1,
+        points_pt=((100.0, 140.0), (100.0, 100.0), (140.0, 102.8)),
+        closed=False,
+        element_id="p1:near_right_corner",
+    )
+    assert _homerun_arrowhead_apex(near_right_corner) is None
+
+    # Highly asymmetric acute V (long wall segment + tiny stub) is rejected
+    asymmetric_v = PdfVectorPathObservation(
+        page=1,
+        points_pt=((100.0, 127.0), (100.0, 100.0), (101.2, 101.0)),
+        closed=False,
+        element_id="p1:asymmetric_v",
+    )
+    assert _homerun_arrowhead_apex(asymmetric_v) is None

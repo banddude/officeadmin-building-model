@@ -15345,6 +15345,36 @@ class ElectricalPdfImporter:
                 candidate.x_pt = symbol.x_pt
                 candidate.y_pt = symbol.y_pt
 
+        early_panel_tags = {
+            _normalize_tag(candidate.tag)
+            for candidate in candidates.values()
+            if candidate.entity_kind == "equipment" and candidate.tag
+        }
+        early_title_block_right_x = _right_title_block_x_by_page(
+            document,
+            texts,
+            early_panel_tags,
+            range(1, document.page_count + 1),
+        )
+        if early_title_block_right_x:
+            for key in list(candidates):
+                candidate = candidates[key]
+                tb_right_x = early_title_block_right_x.get(candidate.page)
+                if (
+                    tb_right_x is not None
+                    and candidate.entity_kind == "device"
+                    and candidate.tag is None
+                    and (
+                        candidate.shape_recognition is not None
+                        or candidate.lighting_recognition is not None
+                    )
+                    and candidate.x_pt >= tb_right_x
+                ):
+                    shape_matched_vector_ids.difference_update(
+                        candidate.source_element_ids
+                    )
+                    del candidates[key]
+
         vector_symbol_ids: set[str] = set(shape_matched_vector_ids)
         for vector in vectors:
             marker = _simple_rectangle_marker(vector)

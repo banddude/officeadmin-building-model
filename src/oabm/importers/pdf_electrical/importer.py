@@ -3526,11 +3526,6 @@ def _homerun_arrowhead_apex(
 ) -> tuple[float, float] | None:
     if len(vector.points_pt) != 3 or vector.closed:
         return None
-    stroke_gray = vector.metadata.get("stroke_gray")
-    if isinstance(stroke_gray, (int, float)) and stroke_gray >= 0.99:
-        # Pure-white masking strokes (for example behind room-tag pills) are
-        # invisible on the sheet and are never electrical homerun arrowheads.
-        return None
     first, apex, last = vector.points_pt
     left = (first[0] - apex[0], first[1] - apex[1])
     right = (last[0] - apex[0], last[1] - apex[1])

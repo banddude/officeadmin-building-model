@@ -213,8 +213,8 @@ def test_is_keynote_callout_cycle_matches_small_numbered_bubbles_only() -> None:
     assert not _is_keynote_callout_cycle((large_box,), large_box, room_num)
 
 
-def test_homerun_arrowhead_apex_rejects_white_masking_and_collinear_strokes() -> None:
-    # Genuine acute V arrowhead is accepted
+def test_homerun_arrowhead_apex_rejects_collinear_folded_strokes() -> None:
+    # Genuine acute V arrowhead is accepted (including light strokes on dark backgrounds)
     valid_arrow = PdfVectorPathObservation(
         page=1,
         points_pt=((108.0, 103.0), (100.0, 100.0), (108.0, 97.0)),
@@ -224,15 +224,14 @@ def test_homerun_arrowhead_apex_rejects_white_masking_and_collinear_strokes() ->
     )
     assert _homerun_arrowhead_apex(valid_arrow) == (100.0, 100.0)
 
-    # Pure-white masking stroke (stroke_gray == 1.0) is rejected
-    white_mask = PdfVectorPathObservation(
+    white_valid_arrow = PdfVectorPathObservation(
         page=1,
         points_pt=((108.0, 103.0), (100.0, 100.0), (108.0, 97.0)),
         closed=False,
-        element_id="p1:v_white",
-        metadata={"stroke_gray": 1.0, "line_width_pt": 0.0},
+        element_id="p1:v_white_valid",
+        metadata={"stroke_gray": 1.0, "line_width_pt": 1.0},
     )
-    assert _homerun_arrowhead_apex(white_mask) is None
+    assert _homerun_arrowhead_apex(white_valid_arrow) == (100.0, 100.0)
 
     # Nearly-collinear folded-back stroke (< 3 deg opening angle) is rejected
     folded_line = PdfVectorPathObservation(

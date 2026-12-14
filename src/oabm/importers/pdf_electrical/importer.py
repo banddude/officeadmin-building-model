@@ -4257,6 +4257,11 @@ def _stacked_title_candidates(page_texts: Sequence[PdfTextObservation]) -> list[
                 "ROOF",
                 "SITE",
                 "LEVEL",
+                "SINGLE",
+                "ONE",
+                "RISER",
+                "PANEL",
+                "SCHEDULE",
             )
         ):
             continue
@@ -4306,6 +4311,44 @@ def _legend_only_pages(
     for page, page_texts in by_page.items():
         lines = _stacked_title_candidates(page_texts)
         if any(_LEGEND_ONLY_SHEET_TITLE_RE.fullmatch(line) for line in lines) and not any(
+            _PLAN_OR_DIAGRAM_SHEET_TITLE_RE.fullmatch(line) for line in lines
+        ):
+            result.add(page)
+    return result
+
+
+_NON_PLAN_CIRCUIT_SHEET_TITLE_RE = re.compile(
+    r"^\s*(?:(?:EXISTING|NEW|ELECTRICAL|POWER|MAIN|NORMAL|EMERGENCY|DEMOLITION|DEMO)\s+)*"
+    r"(?:"
+    r"(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE|RISER)\s+(?:DIAGRAM|SCHEMATIC|DRAWING)"
+    r"(?:\s*\([^)]*\))?"
+    r"(?:\s*[-\u2013]\s*(?:NEW|EXISTING|DEMO|DEMOLITION|CONT(?:INUED|\.)?))?"
+    r"|(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE)"
+    r"(?:\s*(?:&|AND)\s*(?:CALCULATIONS?|LOAD\s+CALCULATIONS?|SCHEDULES?|PANEL(?:BOARD)?\s+SCHEDULES?))+"
+    r"|PANEL(?:BOARD)?\s+SCHEDULES?(?:\s*(?:&|AND)\s*(?:DETAILS?|NOTES?|LOAD\s+CALCULATIONS?))*"
+    r")(?:\s*\d+)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _non_plan_circuit_excluded_pages(
+    texts: Sequence[PdfTextObservation],
+    pages: Iterable[int],
+    device_pages: set[int],
+) -> set[int]:
+    candidate_pages = set(pages) - device_pages
+    if not candidate_pages:
+        return set()
+    by_page: dict[int, list[PdfTextObservation]] = {}
+    for obs in texts:
+        if obs.page in candidate_pages:
+            by_page.setdefault(obs.page, []).append(obs)
+    result: set[int] = set()
+    for page, page_texts in by_page.items():
+        lines = _stacked_title_candidates(page_texts)
+        if any(
+            _NON_PLAN_CIRCUIT_SHEET_TITLE_RE.fullmatch(line) for line in lines
+        ) and not any(
             _PLAN_OR_DIAGRAM_SHEET_TITLE_RE.fullmatch(line) for line in lines
         ):
             result.add(page)
@@ -16241,10 +16284,20 @@ class ElectricalPdfImporter:
             }
             or selected_page_numbers,
         )
+        circuit_device_pages = {
+            entity_source_positions[entity.id][0]
+            for entity in devices
+            if entity.id in entity_source_positions
+        }
+        circuit_excluded_pages = circuit_legend_only_pages | _non_plan_circuit_excluded_pages(
+            texts,
+            selected_page_numbers,
+            circuit_device_pages,
+        )
         circuit_excluded_text_ids = schedule_text_ids | legend_text_ids
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
-            if arrowhead.page in circuit_legend_only_pages:
+            if arrowhead.page in circuit_excluded_pages:
                 continue
             arrow_frame_box = legend_frame_boxes.get(arrowhead.page)
             if arrow_frame_box is not None:
@@ -16534,7 +16587,7 @@ class ElectricalPdfImporter:
                 for observation in texts:
                     if (
                         observation.page != component[0].page
-                        or observation.page in circuit_legend_only_pages
+                        or observation.page in circuit_excluded_pages
                         or observation.element_id in circuit_excluded_text_ids
                         or not _is_explicit_circuit_annotation(
                             observation.text,
@@ -16675,7 +16728,7 @@ class ElectricalPdfImporter:
                     observation
                     for observation in texts
                     if observation.page == page
-                    and observation.page not in circuit_legend_only_pages
+                    and observation.page not in circuit_excluded_pages
                     and observation.element_id not in circuit_excluded_text_ids
                     and _point_within_component_distance_pt(
                         (observation.x_pt, observation.y_pt),
@@ -16842,7 +16895,7 @@ class ElectricalPdfImporter:
         for observation in texts:
             if (
                 observation.element_id in consumed_explicit_tag_ids
-                or observation.page in circuit_legend_only_pages
+                or observation.page in circuit_excluded_pages
                 or observation.element_id in circuit_excluded_text_ids
                 or not _is_explicit_circuit_annotation(
                     observation.text,

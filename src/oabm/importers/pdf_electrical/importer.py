@@ -3553,8 +3553,13 @@ def _homerun_arrowhead_apex(
     if left_len == 0.0 or right_len == 0.0:
         return None
     # Reject nearly-collinear folded-back strokes (< ~3 deg opening angle)
-    # such as text-masking or hatching artifacts that are not real V arrowheads.
-    if abs(cross) / (left_len * right_len) < 0.05:
+    # such as text-masking or hatching artifacts that are not real V arrowheads,
+    # and reject near-90-degree architectural corners (> ~75 deg opening angle)
+    # or highly asymmetric V polylines whose apex does not sit over the base.
+    denom = left_len * right_len
+    if abs(cross) / denom < 0.05 or dot / denom < 0.25:
+        return None
+    if not _is_symmetric_isosceles_arrowhead(vector.points_pt):
         return None
     # An open, nondegenerate V with an acute tip is an arrowhead regardless of
     # its absolute size on the sheet. Length cutoffs rejected lawful arrows.

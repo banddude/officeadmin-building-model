@@ -3256,6 +3256,21 @@ def _trace_curved_homerun_stem_ids(
     return traced_ids
 
 
+def _is_symmetric_isosceles_arrowhead(
+    points_pt: Sequence[tuple[float, float]],
+) -> bool:
+    if len(points_pt) != 3:
+        return False
+    b1_pt, apex_pt, b2_pt = points_pt
+    bx = b2_pt[0] - b1_pt[0]
+    by = b2_pt[1] - b1_pt[1]
+    base_sq = bx * bx + by * by
+    if base_sq <= 0.0:
+        return False
+    t_proj = ((apex_pt[0] - b1_pt[0]) * bx + (apex_pt[1] - b1_pt[1]) * by) / base_sq
+    return 0.25 <= t_proj <= 0.75
+
+
 def _detect_segmented_homerun_arrowheads(
     vectors: Sequence[PdfVectorPathObservation],
     *,
@@ -16777,6 +16792,10 @@ class ElectricalPdfImporter:
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
             if arrowhead.page in circuit_excluded_pages:
+                continue
+            if arrowhead.metadata.get("synthetic_segmented_arrowhead") and not _is_symmetric_isosceles_arrowhead(
+                arrowhead.points_pt
+            ):
                 continue
             tb_right_x = title_block_right_x_by_page.get(arrowhead.page)
             if tb_right_x is not None:

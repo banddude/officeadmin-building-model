@@ -10,6 +10,7 @@ from oabm.importers.pdf_electrical.importer import (
     _is_explicit_circuit_annotation,
     _homerun_arrowhead_apex,
     _is_keynote_callout_cycle,
+    _is_symmetric_isosceles_arrowhead,
     _legend_fixture_type_tag_text_ids,
     _right_title_block_x_by_page,
     import_document,
@@ -293,3 +294,16 @@ def test_is_keynote_callout_cycle_supports_decimal_keynotes_and_self_closing_bub
         PdfTextObservation(page=1, x_pt=110.0, y_pt=110.0, text="3.5", element_id="p1:kn_35"),
     )
     assert _is_keynote_callout_cycle(diamond, diamond[0], decimal_text)
+
+
+def test_is_symmetric_isosceles_arrowhead_rejects_right_and_sliver_triangles() -> None:
+    # Symmetric acute isosceles arrowhead (base on x=0, apex at x=12, y=0)
+    assert _is_symmetric_isosceles_arrowhead(((0.0, -2.0), (12.0, 0.0), (0.0, 2.0)))
+    # Slightly skewed but still symmetric isosceles arrowhead (t_proj = 0.35)
+    assert _is_symmetric_isosceles_arrowhead(((0.0, 0.0), (12.0, 1.4), (0.0, 4.0)))
+    # Right triangle from a triangulated rectangle/wall fill (t_proj = 0.0)
+    assert not _is_symmetric_isosceles_arrowhead(((0.0, 0.0), (20.0, 0.0), (0.0, 3.8)))
+    # Right triangle from the opposite corner (t_proj = 1.0)
+    assert not _is_symmetric_isosceles_arrowhead(((0.0, 0.0), (20.0, 3.8), (0.0, 3.8)))
+    # Sliver obtuse triangle (t_proj < 0)
+    assert not _is_symmetric_isosceles_arrowhead(((0.0, 0.0), (15.0, -4.0), (0.0, 1.5)))

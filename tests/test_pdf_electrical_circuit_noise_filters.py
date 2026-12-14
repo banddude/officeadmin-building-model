@@ -261,3 +261,35 @@ def test_legend_fixture_type_tag_text_ids_excludes_legend_defined_fixture_codes_
     # If a recognized panel shares the prefix, do not exclude it
     excluded_with_panel = _legend_fixture_type_tag_text_ids(texts, recognized_panels={"FX"})
     assert excluded_with_panel == set()
+
+
+def test_is_keynote_callout_cycle_supports_decimal_keynotes_and_self_closing_bubbles() -> None:
+    # Self-closing 16-vertex circular callout bubble (closed=False, first == last) enclosing "3.A"
+    import math as _math
+    ring = tuple(
+        (200.0 + 10.0 * _math.cos(2.0 * _math.pi * i / 16), 200.0 + 10.0 * _math.sin(2.0 * _math.pi * i / 16))
+        for i in range(16)
+    )
+    ring = ring + (ring[0],)
+    bubble = PdfVectorPathObservation(
+        page=1,
+        points_pt=ring,
+        closed=False,
+        element_id="p1:oval_bubble",
+    )
+    keynote_text = (
+        PdfTextObservation(page=1, x_pt=200.0, y_pt=200.0, text="3.A", element_id="p1:kn_3a"),
+    )
+    assert _is_keynote_callout_cycle((bubble,), bubble, keynote_text)
+
+    # Decimal keynote "3.5" inside a 4-segment diamond
+    diamond = (
+        PdfVectorPathObservation(page=1, points_pt=((100.0, 110.0), (110.0, 120.0)), closed=False, element_id="p1:d1"),
+        PdfVectorPathObservation(page=1, points_pt=((110.0, 120.0), (120.0, 110.0)), closed=False, element_id="p1:d2"),
+        PdfVectorPathObservation(page=1, points_pt=((120.0, 110.0), (110.0, 100.0)), closed=False, element_id="p1:d3"),
+        PdfVectorPathObservation(page=1, points_pt=((110.0, 100.0), (100.0, 110.0)), closed=False, element_id="p1:d4"),
+    )
+    decimal_text = (
+        PdfTextObservation(page=1, x_pt=110.0, y_pt=110.0, text="3.5", element_id="p1:kn_35"),
+    )
+    assert _is_keynote_callout_cycle(diamond, diamond[0], decimal_text)

@@ -3059,6 +3059,130 @@ def _columnar_single_sided_panel_schedule_rows(
     return None
 
 
+def _trace_curved_homerun_stem_ids(
+    vectors: Sequence[PdfVectorPathObservation],
+    homerun_arrowheads: Sequence[PdfVectorPathObservation],
+    *,
+    excluded_ids: set[str],
+    seed_tolerance_pt: float = 1.5,
+    vertex_tolerance_pt: float = 0.15,
+    max_segment_length_pt: float = 8.0,
+    max_turn_deg: float = 35.0,
+    min_chain_segments: int = 4,
+    min_chord_pt: float = 6.0,
+) -> set[str]:
+    """Trace tessellated curved homerun stems leaving detected arrowheads.
+
+    CAD exports often tessellate curved homerun arcs into many short (1-3 pt)
+    open 2-point segments. When left in the symbol-recognition pool, those
+    short arcs (especially where crossed by conductor tick marks) can either
+    falsely match a round device symbol or get absorbed into an unmatched
+    vector cluster that severs the homerun from its loads. Tracing strictly
+    unbranched, exact-vertex, smooth open chains from each arrowhead excludes
+    the homerun spline from symbol matching while stopping before any T-junction
+    or closed device outline.
+    """
+    if not homerun_arrowheads:
+        return set()
+
+    cands: list[tuple[PdfVectorPathObservation, tuple[float, float], tuple[float, float]]] = []
+    for vector in vectors:
+        if (
+            vector.closed
+            or vector.element_id in excluded_ids
+            or len(vector.points_pt) != 2
+        ):
+            continue
+        p0, p1 = vector.points_pt[0], vector.points_pt[1]
+        length = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        if 0.05 <= length <= max_segment_length_pt:
+            cands.append((vector, p0, p1))
+    if not cands:
+        return set()
+
+    v_cell = 0.5
+    v_grid: dict[tuple[int, int, int], list[tuple[int, int, tuple[float, float]]]] = {}
+    s_cell = 4.0
+    s_grid: dict[tuple[int, int, int], list[int]] = {}
+    for idx, (vec, p0, p1) in enumerate(cands):
+        for end_i, pt in enumerate((p0, p1)):
+            vkey = (vec.page, int(math.floor(pt[0] / v_cell)), int(math.floor(pt[1] / v_cell)))
+            v_grid.setdefault(vkey, []).append((idx, end_i, pt))
+            skey = (vec.page, int(math.floor(pt[0] / s_cell)), int(math.floor(pt[1] / s_cell)))
+            s_grid.setdefault(skey, []).append(idx)
+
+    def neighbors_at(page: int, pt: tuple[float, float], skip_idx: int) -> list[tuple[int, int]]:
+        cx, cy = int(math.floor(pt[0] / v_cell)), int(math.floor(pt[1] / v_cell))
+        out: list[tuple[int, int]] = []
+        for ox in (-1, 0, 1):
+            for oy in (-1, 0, 1):
+                for idx, end_i, q in v_grid.get((page, cx + ox, cy + oy), ()):
+                    if idx == skip_idx:
+                        continue
+                    if math.hypot(pt[0] - q[0], pt[1] - q[1]) <= vertex_tolerance_pt:
+                        out.append((idx, end_i))
+        return out
+
+    traced_ids: set[str] = set()
+    for arrow in homerun_arrowheads:
+        cand_indices: set[int] = set()
+        for apt in arrow.points_pt:
+            cx, cy = int(math.floor(apt[0] / s_cell)), int(math.floor(apt[1] / s_cell))
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    cand_indices.update(s_grid.get((arrow.page, cx + ox, cy + oy), ()))
+        seeds: list[tuple[float, int, int]] = []
+        for idx in cand_indices:
+            vec, p0, p1 = cands[idx]
+            if not _arrowhead_touches_path(arrow, vec, tolerance_pt=seed_tolerance_pt):
+                continue
+            d0 = min(math.hypot(p0[0] - ap[0], p0[1] - ap[1]) for ap in arrow.points_pt)
+            d1 = min(math.hypot(p1[0] - ap[0], p1[1] - ap[1]) for ap in arrow.points_pt)
+            seeds.append((min(d0, d1), idx, 0 if d0 <= d1 else 1))
+        seeds.sort()
+        for _, start_idx, near_end in seeds[:2]:
+            if cands[start_idx][0].element_id in traced_ids:
+                continue
+            chain = [start_idx]
+            visited = {start_idx}
+            cur_idx = start_idx
+            far_end = 1 - near_end
+            start_pt = cands[start_idx][1 + near_end]
+            end_pt = cands[start_idx][1 + far_end]
+            while True:
+                vec, p0, p1 = cands[cur_idx]
+                cur_near = p0 if far_end == 1 else p1
+                cur_far = p1 if far_end == 1 else p0
+                end_pt = cur_far
+                nbrs = neighbors_at(vec.page, cur_far, cur_idx)
+                if len(nbrs) != 1:
+                    break
+                nxt_idx, nxt_near = nbrs[0]
+                if nxt_idx in visited:
+                    break
+                _nv, np0, np1 = cands[nxt_idx]
+                nxt_near_pt = np0 if nxt_near == 0 else np1
+                nxt_far_pt = np1 if nxt_near == 0 else np0
+                va = (cur_far[0] - cur_near[0], cur_far[1] - cur_near[1])
+                vb = (nxt_far_pt[0] - nxt_near_pt[0], nxt_far_pt[1] - nxt_near_pt[1])
+                denom = max(1e-9, math.hypot(*va) * math.hypot(*vb))
+                dot = (va[0] * vb[0] + va[1] * vb[1]) / denom
+                ang = math.degrees(math.acos(max(-1.0, min(1.0, dot))))
+                if ang > max_turn_deg:
+                    break
+                chain.append(nxt_idx)
+                visited.add(nxt_idx)
+                cur_idx = nxt_idx
+                far_end = 1 - nxt_near
+                end_pt = nxt_far_pt
+            if (
+                len(chain) >= min_chain_segments
+                and math.hypot(end_pt[0] - start_pt[0], end_pt[1] - start_pt[1]) >= min_chord_pt
+            ):
+                traced_ids.update(cands[i][0].element_id for i in chain)
+    return traced_ids
+
+
 def _detect_segmented_homerun_arrowheads(
     vectors: Sequence[PdfVectorPathObservation],
     *,
@@ -14383,10 +14507,16 @@ class ElectricalPdfImporter:
         )
         homerun_arrowheads.extend(segmented_arrowheads)
         homerun_arrowhead_ids.update(segmented_arrowhead_ids)
+        curved_homerun_stem_ids = _trace_curved_homerun_stem_ids(
+            vectors,
+            homerun_arrowheads,
+            excluded_ids=homerun_arrowhead_ids | screened_background_ids,
+        )
         symbol_recognition_vectors = tuple(
             vector
             for vector in vectors
             if vector.element_id not in segmented_arrowhead_ids
+            and vector.element_id not in curved_homerun_stem_ids
         )
         (
             lighting_candidates,

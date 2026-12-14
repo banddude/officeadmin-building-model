@@ -3347,6 +3347,74 @@ def _filled_tessellation_arrowhead_ids(
     return embedded_ids
 
 
+def _arrowhead_inside_small_closed_box_ids(
+    homerun_arrowheads: Sequence[PdfVectorPathObservation],
+    vectors: Sequence[PdfVectorPathObservation],
+    *,
+    min_side_pt: float = 4.0,
+    max_short_side_pt: float = 20.0,
+    max_long_side_pt: float = 30.0,
+    containment_tol_pt: float = 1.0,
+) -> set[str]:
+    """Return open non-synthetic arrowhead IDs enclosed inside a small closed symbol box.
+
+    Vector-stroked letters such as "V" inside small rectangular device or symbol
+    boxes can match the open 3-point chevron geometry of a homerun arrowhead.
+    Real homerun arrowheads sit on open branch wire tips rather than fully inside
+    a compact closed rectangular symbol frame.
+    """
+    candidates = [
+        ah
+        for ah in homerun_arrowheads
+        if not ah.closed and not ah.metadata.get("synthetic_segmented_arrowhead")
+    ]
+    if not candidates:
+        return set()
+    candidate_pages = {ah.page for ah in candidates}
+    boxes_by_page: dict[int, list[tuple[str, tuple[float, float, float, float]]]] = {}
+    for vec in vectors:
+        if vec.page not in candidate_pages:
+            continue
+        pts = vec.points_pt
+        if not (4 <= len(pts) <= 6):
+            continue
+        if not vec.closed and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) > 1.0:
+            continue
+        bb = _vector_bbox(vec)
+        w = bb[2] - bb[0]
+        h = bb[3] - bb[1]
+        short_side = min(w, h)
+        long_side = max(w, h)
+        if not (min_side_pt <= short_side <= max_short_side_pt and min_side_pt <= long_side <= max_long_side_pt):
+            continue
+        boxes_by_page.setdefault(vec.page, []).append((vec.element_id, bb))
+
+    enclosed_ids: set[str] = set()
+    for ah in candidates:
+        page_boxes = boxes_by_page.get(ah.page)
+        if not page_boxes:
+            continue
+        apex = _homerun_arrowhead_apex(ah)
+        if apex is None:
+            continue
+        ax, ay = apex
+        ab = _vector_bbox(ah)
+        for box_id, (bx0, by0, bx1, by1) in page_boxes:
+            if box_id == ah.element_id:
+                continue
+            if not (bx0 < ax < bx1 and by0 < ay < by1):
+                continue
+            if (
+                ab[0] >= bx0 - containment_tol_pt
+                and ab[2] <= bx1 + containment_tol_pt
+                and ab[1] >= by0 - containment_tol_pt
+                and ab[3] <= by1 + containment_tol_pt
+            ):
+                enclosed_ids.add(ah.element_id)
+                break
+    return enclosed_ids
+
+
 def _detect_segmented_homerun_arrowheads(
     vectors: Sequence[PdfVectorPathObservation],
     *,
@@ -17026,9 +17094,15 @@ class ElectricalPdfImporter:
             homerun_arrowheads,
             vectors,
         )
+        boxed_open_arrowhead_ids = _arrowhead_inside_small_closed_box_ids(
+            homerun_arrowheads,
+            vectors,
+        )
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
             if arrowhead.page in circuit_excluded_pages:
+                continue
+            if arrowhead.element_id in boxed_open_arrowhead_ids:
                 continue
             if arrowhead.metadata.get("synthetic_segmented_arrowhead") and (
                 arrowhead.element_id in tessellated_fill_arrowhead_ids

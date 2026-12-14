@@ -417,3 +417,45 @@ def test_filled_tessellation_arrowhead_ids_filters_mesh_and_keeps_isolated() -> 
     )
     assert "p1:mesh_0" in embedded
     assert "p1:iso_arrow" not in embedded
+
+
+def test_arrowhead_inside_small_closed_box_ids_filters_boxed_glyph_and_keeps_external() -> None:
+    from oabm.importers.pdf_electrical.importer import _arrowhead_inside_small_closed_box_ids
+
+    symbol_box = PdfVectorPathObservation(
+        page=1,
+        points_pt=(
+            (100.0, 208.0),
+            (114.5, 208.0),
+            (114.5, 200.5),
+            (100.0, 200.5),
+            (100.0, 208.0),
+        ),
+        closed=False,
+        element_id="p1:box",
+    )
+    boxed_v_glyph = PdfVectorPathObservation(
+        page=1,
+        points_pt=((109.5, 206.4), (111.8, 201.9), (114.0, 206.4)),
+        closed=False,
+        element_id="p1:boxed_v",
+    )
+    pointing_into_box = PdfVectorPathObservation(
+        page=1,
+        points_pt=((94.0, 202.0), (102.0, 204.0), (94.0, 206.0)),
+        closed=False,
+        element_id="p1:external_pointing_in",
+    )
+    isolated_homerun = PdfVectorPathObservation(
+        page=1,
+        points_pt=((300.0, 300.0), (305.0, 294.0), (310.0, 300.0)),
+        closed=False,
+        element_id="p1:iso_open_arrow",
+    )
+    enclosed = _arrowhead_inside_small_closed_box_ids(
+        (boxed_v_glyph, pointing_into_box, isolated_homerun),
+        (symbol_box, boxed_v_glyph, pointing_into_box, isolated_homerun),
+    )
+    assert "p1:boxed_v" in enclosed
+    assert "p1:external_pointing_in" not in enclosed
+    assert "p1:iso_open_arrow" not in enclosed

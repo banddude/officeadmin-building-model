@@ -6,7 +6,9 @@ from oabm.importers.pdf_electrical import (
     PdfVectorPathObservation,
 )
 from oabm.importers.pdf_electrical.importer import (
+    _coincident_symbol_stroke_ids,
     _is_explicit_circuit_annotation,
+    _is_keynote_callout_cycle,
     _right_title_block_x_by_page,
     import_document,
 )
@@ -126,3 +128,84 @@ def test_right_title_block_excludes_untagged_logo_shape_devices() -> None:
         for d in model.electrical_devices
     )
     assert positions == [800.0, 1100.0]
+def test_coincident_symbol_stroke_ids_finds_duplicate_symbol_segments() -> None:
+    sym_seg = PdfVectorPathObservation(
+        page=1,
+        points_pt=((100.0, 200.0), (120.0, 200.0)),
+        closed=False,
+        element_id="p1:vector:sym1",
+    )
+    dup_fwd = PdfVectorPathObservation(
+        page=1,
+        points_pt=((100.4, 200.2), (119.8, 200.1)),
+        closed=False,
+        element_id="p1:vector:dup_fwd",
+    )
+    dup_rev = PdfVectorPathObservation(
+        page=1,
+        points_pt=((120.0, 199.9), (100.1, 200.3)),
+        closed=False,
+        element_id="p1:vector:dup_rev",
+    )
+    nearby_wire = PdfVectorPathObservation(
+        page=1,
+        points_pt=((120.0, 200.0), (180.0, 200.0)),
+        closed=False,
+        element_id="p1:vector:wire",
+    )
+    other_page = PdfVectorPathObservation(
+        page=2,
+        points_pt=((100.0, 200.0), (120.0, 200.0)),
+        closed=False,
+        element_id="p2:vector:dup_other_page",
+    )
+    matched = _coincident_symbol_stroke_ids(
+        (sym_seg, dup_fwd, dup_rev, nearby_wire, other_page),
+        {"p1:vector:sym1"},
+    )
+    assert matched == {"p1:vector:dup_fwd", "p1:vector:dup_rev"}
+
+
+def test_is_keynote_callout_cycle_matches_small_numbered_bubbles_only() -> None:
+    # Open 4-segment diamond + leader tail enclosing keynote "4"
+    diamond = (
+        PdfVectorPathObservation(page=1, points_pt=((100.0, 110.0), (110.0, 120.0)), closed=False, element_id="p1:v1"),
+        PdfVectorPathObservation(page=1, points_pt=((110.0, 120.0), (120.0, 110.0)), closed=False, element_id="p1:v2"),
+        PdfVectorPathObservation(page=1, points_pt=((120.0, 110.0), (110.0, 100.0)), closed=False, element_id="p1:v3"),
+        PdfVectorPathObservation(page=1, points_pt=((110.0, 100.0), (100.0, 110.0)), closed=False, element_id="p1:v4"),
+        PdfVectorPathObservation(page=1, points_pt=((120.0, 110.0), (180.0, 110.0)), closed=False, element_id="p1:leader"),
+    )
+    keynote_text = (
+        PdfTextObservation(page=1, x_pt=110.0, y_pt=110.0, text="4", element_id="p1:t1"),
+    )
+    assert _is_keynote_callout_cycle(diamond, diamond[0], keynote_text)
+
+    # Closed hexagon bubble enclosing "12"
+    closed_hex = PdfVectorPathObservation(
+        page=1,
+        points_pt=((200.0, 205.0), (206.0, 200.0), (214.0, 200.0), (220.0, 205.0), (214.0, 212.0), (206.0, 212.0)),
+        closed=True,
+        element_id="p1:hex",
+    )
+    hex_text = (
+        PdfTextObservation(page=1, x_pt=210.0, y_pt=206.0, text="12", element_id="p1:t2"),
+    )
+    assert _is_keynote_callout_cycle((closed_hex,), closed_hex, hex_text)
+
+    # Rejects non-numeric circuit tag inside bubble
+    circuit_text = (
+        PdfTextObservation(page=1, x_pt=110.0, y_pt=110.0, text="LP-4", element_id="p1:t3"),
+    )
+    assert not _is_keynote_callout_cycle(diamond, diamond[0], circuit_text)
+
+    # Rejects large closed room/panel box even if a small number sits inside
+    large_box = PdfVectorPathObservation(
+        page=1,
+        points_pt=((300.0, 300.0), (380.0, 300.0), (380.0, 360.0), (300.0, 360.0)),
+        closed=True,
+        element_id="p1:big",
+    )
+    room_num = (
+        PdfTextObservation(page=1, x_pt=340.0, y_pt=330.0, text="4", element_id="p1:t4"),
+    )
+    assert not _is_keynote_callout_cycle((large_box,), large_box, room_num)

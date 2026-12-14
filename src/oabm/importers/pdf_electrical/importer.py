@@ -10278,6 +10278,136 @@ _TITLE_BLOCK_ARROW_EXCLUSION_CUE_RE = re.compile(
 )
 
 
+_KEYNOTE_NUMBER_RE = re.compile(r"^\d{1,2}$")
+
+
+def _coincident_symbol_stroke_ids(
+    vectors: Sequence[PdfVectorPathObservation],
+    symbol_vector_ids: set[str],
+    *,
+    tolerance_pt: float = 1.5,
+) -> set[str]:
+    """Return IDs of open 2-point strokes geometrically coincident with symbol strokes."""
+    if not symbol_vector_ids:
+        return set()
+    cell = 8.0
+    sym_segs: list[tuple[int, tuple[float, float], tuple[float, float]]] = []
+    grid: dict[tuple[int, int, int], list[int]] = {}
+    for v in vectors:
+        if v.element_id not in symbol_vector_ids or len(v.points_pt) != 2:
+            continue
+        p0, p1 = v.points_pt[0], v.points_pt[1]
+        mx, my = (p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5
+        idx = len(sym_segs)
+        sym_segs.append((v.page, p0, p1))
+        grid.setdefault((v.page, int(mx // cell), int(my // cell)), []).append(idx)
+    if not sym_segs:
+        return set()
+    coincident: set[str] = set()
+    for v in vectors:
+        if v.element_id in symbol_vector_ids or len(v.points_pt) != 2:
+            continue
+        p0, p1 = v.points_pt[0], v.points_pt[1]
+        mx, my = (p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5
+        cx, cy = int(mx // cell), int(my // cell)
+        matched = False
+        for ox in (-1, 0, 1):
+            for oy in (-1, 0, 1):
+                for idx in grid.get((v.page, cx + ox, cy + oy), ()):
+                    _pg, q0, q1 = sym_segs[idx]
+                    d_fwd = max(
+                        abs(p0[0] - q0[0]),
+                        abs(p0[1] - q0[1]),
+                        abs(p1[0] - q1[0]),
+                        abs(p1[1] - q1[1]),
+                    )
+                    if d_fwd <= tolerance_pt:
+                        matched = True
+                        break
+                    d_rev = max(
+                        abs(p0[0] - q1[0]),
+                        abs(p0[1] - q1[1]),
+                        abs(p1[0] - q0[0]),
+                        abs(p1[1] - q0[1]),
+                    )
+                    if d_rev <= tolerance_pt:
+                        matched = True
+                        break
+                if matched:
+                    break
+            if matched:
+                break
+        if matched:
+            coincident.add(v.element_id)
+    return coincident
+
+
+def _is_keynote_callout_cycle(
+    component: Sequence[PdfVectorPathObservation],
+    enclosing: PdfVectorPathObservation,
+    texts: Sequence[PdfTextObservation],
+) -> bool:
+    """Return True when an enclosing cycle is a small keynote bubble around a number."""
+    page = enclosing.page
+    if enclosing.closed:
+        pts = list(enclosing.points_pt)
+        n_segs = len(pts)
+    else:
+        pts_set = set(enclosing.points_pt)
+        seg_ids = {enclosing.element_id}
+        short_vecs = [
+            v
+            for v in component
+            if v.page == page
+            and len(v.points_pt) == 2
+            and _distance_pt(
+                v.points_pt[0][0],
+                v.points_pt[0][1],
+                v.points_pt[1][0],
+                v.points_pt[1][1],
+            )
+            <= 28.0
+        ]
+        for _ in range(3):
+            added = False
+            for ov in short_vecs:
+                if ov.element_id in seg_ids:
+                    continue
+                p0, p1 = ov.points_pt[0], ov.points_pt[1]
+                if any(
+                    abs(p0[0] - qx) <= 2.0 and abs(p0[1] - qy) <= 2.0
+                    for qx, qy in pts_set
+                ) or any(
+                    abs(p1[0] - qx) <= 2.0 and abs(p1[1] - qy) <= 2.0
+                    for qx, qy in pts_set
+                ):
+                    seg_ids.add(ov.element_id)
+                    pts_set.add(p0)
+                    pts_set.add(p1)
+                    added = True
+            if not added:
+                break
+        pts = list(pts_set)
+        n_segs = len(seg_ids)
+    if n_segs < 3 or n_segs > 10 or not pts:
+        return False
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    width = max(xs) - min(xs)
+    height = max(ys) - min(ys)
+    if width < 6.0 or height < 6.0 or width > 40.0 or height > 40.0:
+        return False
+    min_x, max_x = min(xs) - 4.0, max(xs) + 4.0
+    min_y, max_y = min(ys) - 4.0, max(ys) + 4.0
+    return any(
+        obs.page == page
+        and min_x <= obs.x_pt <= max_x
+        and min_y <= obs.y_pt <= max_y
+        and _KEYNOTE_NUMBER_RE.fullmatch(obs.text.strip()) is not None
+        for obs in texts
+    )
+
+
 def _right_title_block_x_by_page(
     document: PdfElectricalDocument,
     texts: Sequence[PdfTextObservation],
@@ -16154,6 +16284,9 @@ class ElectricalPdfImporter:
                                     if _paths_touch(gv, glyph_candidates[n_gi], tolerance_pt=snap_tolerance_pt):
                                         g_seen.add(n_gi)
                                         g_queue.append(n_gi)
+        vector_symbol_ids.update(
+            _coincident_symbol_stroke_ids(vectors, vector_symbol_ids)
+        )
         circuit_glyph_exclusions = glyph_vector_ids - homerun_stem_glyph_ids
         circuit_vectors = [
             vector
@@ -16887,6 +17020,8 @@ class ElectricalPdfImporter:
             enclosing = touching_unclaimed_closed(component) or component_encloses_area(component)
             if enclosing is not None:
                 reject_strict_branch(component)
+                if _is_keynote_callout_cycle(component, enclosing, texts):
+                    continue
                 unresolved_circuits.append(
                     {
                         "kind": "homerun",

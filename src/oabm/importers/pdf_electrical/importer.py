@@ -10353,7 +10353,7 @@ _TITLE_BLOCK_ARROW_EXCLUSION_CUE_RE = re.compile(
 )
 
 
-_KEYNOTE_NUMBER_RE = re.compile(r"^\d{1,2}$")
+_KEYNOTE_NUMBER_RE = re.compile(r"^\d{1,2}(?:\.[0-9A-Z]{1,2})?$")
 
 
 def _coincident_symbol_stroke_ids(
@@ -10424,7 +10424,17 @@ def _is_keynote_callout_cycle(
 ) -> bool:
     """Return True when an enclosing cycle is a small keynote bubble around a number."""
     page = enclosing.page
-    if enclosing.closed:
+    is_single_loop = enclosing.closed or (
+        len(enclosing.points_pt) >= 4
+        and _distance_pt(
+            enclosing.points_pt[0][0],
+            enclosing.points_pt[0][1],
+            enclosing.points_pt[-1][0],
+            enclosing.points_pt[-1][1],
+        )
+        <= 1.0
+    )
+    if is_single_loop:
         pts = list(enclosing.points_pt)
         n_segs = len(pts)
     else:
@@ -10464,13 +10474,13 @@ def _is_keynote_callout_cycle(
                 break
         pts = list(pts_set)
         n_segs = len(seg_ids)
-    if n_segs < 3 or n_segs > 10 or not pts:
+    if n_segs < 3 or (not is_single_loop and n_segs > 10) or not pts:
         return False
     xs = [p[0] for p in pts]
     ys = [p[1] for p in pts]
     width = max(xs) - min(xs)
     height = max(ys) - min(ys)
-    if width < 6.0 or height < 6.0 or width > 40.0 or height > 40.0:
+    if width < 6.0 or height < 6.0 or width > 42.0 or height > 42.0:
         return False
     min_x, max_x = min(xs) - 4.0, max(xs) + 4.0
     min_y, max_y = min(ys) - 4.0, max(ys) + 4.0
@@ -17111,6 +17121,32 @@ class ElectricalPdfImporter:
             ]
             if not load_entities:
                 reject_strict_branch(component)
+                keynote_candidates: list[PdfVectorPathObservation] = [
+                    vec
+                    for vec in component
+                    if vec.closed
+                    or (
+                        len(vec.points_pt) >= 4
+                        and _distance_pt(
+                            vec.points_pt[0][0],
+                            vec.points_pt[0][1],
+                            vec.points_pt[-1][0],
+                            vec.points_pt[-1][1],
+                        )
+                        <= 1.0
+                    )
+                ]
+                for cand in (
+                    touching_unclaimed_closed(component),
+                    component_encloses_area(component),
+                ):
+                    if cand is not None:
+                        keynote_candidates.append(cand)
+                if any(
+                    _is_keynote_callout_cycle(component, cand, texts)
+                    for cand in keynote_candidates
+                ):
+                    continue
                 # An arrowed leader touching no recognized device is a
                 # dimension or annotation leader, not a homerun. #72 names this
                 # case directly, and it is the accurate code for it.

@@ -13,8 +13,8 @@ def _triangle_arrow(element_id: str, page: int, x: float, y: float) -> PdfVector
     return PdfVectorPathObservation(
         element_id=element_id,
         page=page,
-        points_pt=((x, y), (x - 6.0, y - 2.5), (x - 6.0, y + 2.5), (x, y)),
-        closed=True,
+        points_pt=((x - 6.0, y - 2.5), (x, y), (x - 6.0, y + 2.5)),
+        closed=False,
     )
 
 
@@ -84,7 +84,7 @@ def test_legend_only_sheet_skips_sample_homeruns_and_circuit_tags() -> None:
         ),
         vectors=(
             _triangle_arrow("v_arr", 1, 108.0, 640.0),
-            _stem("v_stem", 1, 102.0, 640.0, 80.0, 640.0),
+            _stem("v_stem", 1, 108.0, 640.0, 80.0, 640.0),
         ),
     )
     model = import_document(doc)
@@ -118,3 +118,85 @@ def test_transformer_voltage_rating_on_diagram_does_not_emit_unresolved_circuit(
     model = import_document(doc)
     unresolved_circuits = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
     assert unresolved_circuits == []
+
+
+def test_single_line_and_panel_schedule_pages_skip_homerun_extraction() -> None:
+    doc = PdfElectricalDocument(
+        source_id="non-plan-circuit-skip",
+        page_count=2,
+        texts=(
+            PdfTextObservation(
+                element_id="p1_title_a",
+                page=1,
+                text="ELECTRICAL SINGLE",
+                x_pt=400.0,
+                y_pt=760.0,
+                font_size_pt=14.0,
+            ),
+            PdfTextObservation(
+                element_id="p1_title_b",
+                page=1,
+                text="LINE DIAGRAM",
+                x_pt=404.0,
+                y_pt=744.0,
+                font_size_pt=14.0,
+            ),
+            PdfTextObservation(
+                element_id="p1_tag",
+                page=1,
+                text="F-1",
+                x_pt=120.0,
+                y_pt=640.0,
+                font_size_pt=8.0,
+            ),
+            PdfTextObservation(
+                element_id="p2_title",
+                page=2,
+                text="PANEL SCHEDULES",
+                x_pt=400.0,
+                y_pt=760.0,
+                font_size_pt=14.0,
+            ),
+        ),
+        vectors=(
+            _triangle_arrow("p1_arr", 1, 108.0, 640.0),
+            _stem("p1_stem", 1, 108.0, 640.0, 80.0, 640.0),
+            _triangle_arrow("p2_arr", 2, 108.0, 640.0),
+            _stem("p2_stem", 2, 108.0, 640.0, 80.0, 640.0),
+        ),
+    )
+    model = import_document(doc)
+    unresolved_circuits = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    assert unresolved_circuits == []
+
+
+def test_combined_power_plan_and_reference_single_line_keeps_homerun_extraction() -> None:
+    doc = PdfElectricalDocument(
+        source_id="combined-plan-and-reference-single-line",
+        page_count=1,
+        texts=(
+            PdfTextObservation(
+                element_id="t_plan",
+                page=1,
+                text="ELECTRICAL POWER PLAN",
+                x_pt=400.0,
+                y_pt=760.0,
+                font_size_pt=14.0,
+            ),
+            PdfTextObservation(
+                element_id="t_ref",
+                page=1,
+                text="SINGLE LINE DIAGRAM (REFERENCE)",
+                x_pt=100.0,
+                y_pt=700.0,
+                font_size_pt=10.0,
+            ),
+        ),
+        vectors=(
+            _triangle_arrow("p1_arr", 1, 108.0, 640.0),
+            _stem("p1_stem", 1, 108.0, 640.0, 80.0, 640.0),
+        ),
+    )
+    model = import_document(doc)
+    unresolved_circuits = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    assert len(unresolved_circuits) == 1

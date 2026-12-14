@@ -379,3 +379,41 @@ def test_keynote_callout_bubble_boxes_detects_four_segment_pill_and_leader() -> 
     boxes = _keynote_callout_bubble_boxes_by_page((top_bar, bot_bar, left_arc, right_arc, leader), texts)
     assert 1 in boxes and len(boxes[1]) == 1
     assert _component_touches_keynote_bubble((leader,), boxes[1], tolerance_pt=1.5)
+
+
+
+def test_filled_tessellation_arrowhead_ids_filters_mesh_and_keeps_isolated() -> None:
+    from oabm.importers.pdf_electrical.importer import _filled_tessellation_arrowhead_ids
+
+    filled_meta = {"paint_operator": "b", "synthetic_segmented_arrowhead": True}
+    mesh_candidate = PdfVectorPathObservation(
+        page=1,
+        points_pt=((100.0, 100.0), (101.0, 96.0), (102.0, 100.0)),
+        closed=True,
+        element_id="p1:mesh_0",
+        metadata=filled_meta,
+    )
+    mesh_siblings = tuple(
+        PdfVectorPathObservation(
+            page=1,
+            points_pt=((100.0 + 0.2 * i, 100.0), (101.0 + 0.2 * i, 96.5), (102.0 + 0.2 * i, 100.0)),
+            closed=True,
+            element_id=f"p1:mesh_{i + 1}",
+            metadata={"paint_operator": "b"},
+        )
+        for i in range(8)
+    )
+    isolated_arrowhead = PdfVectorPathObservation(
+        page=1,
+        points_pt=((300.0, 300.0), (305.0, 294.0), (310.0, 300.0)),
+        closed=True,
+        element_id="p1:iso_arrow",
+        metadata=filled_meta,
+    )
+    all_vectors = (mesh_candidate, *mesh_siblings, isolated_arrowhead)
+    embedded = _filled_tessellation_arrowhead_ids(
+        (mesh_candidate, isolated_arrowhead),
+        all_vectors,
+    )
+    assert "p1:mesh_0" in embedded
+    assert "p1:iso_arrow" not in embedded

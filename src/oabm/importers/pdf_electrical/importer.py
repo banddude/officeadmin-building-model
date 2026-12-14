@@ -3271,6 +3271,82 @@ def _is_symmetric_isosceles_arrowhead(
     return 0.25 <= t_proj <= 0.75
 
 
+_FILLED_PAINT_OPERATORS = frozenset({"f", "f*", "b", "b*", "B", "B*"})
+
+
+def _filled_tessellation_arrowhead_ids(
+    homerun_arrowheads: Sequence[PdfVectorPathObservation],
+    vectors: Sequence[PdfVectorPathObservation],
+    *,
+    radius_pt: float = 2.0,
+    min_neighbor_fills: int = 6,
+) -> set[str]:
+    """Return synthetic filled arrowhead IDs embedded in a dense filled tessellation mesh.
+
+    CAD-to-PDF exports often approximate shaded circular symbols or hatched fills
+    with dozens of adjacent tiny filled triangles. A standalone filled homerun
+    arrowhead sits at the tip of a branch wire with zero (or at most one) adjacent
+    filled paths, whereas a tessellation mesh triangle sits next to many filled
+    siblings.
+    """
+    candidates = [
+        ah
+        for ah in homerun_arrowheads
+        if ah.metadata.get("synthetic_segmented_arrowhead")
+        and str(ah.metadata.get("paint_operator", "")) in _FILLED_PAINT_OPERATORS
+    ]
+    if not candidates:
+        return set()
+    candidate_pages = {ah.page for ah in candidates}
+    cell_size = max(radius_pt * 4.0, 12.0)
+    filled_by_page_cell: dict[tuple[int, int, int], list[tuple[str, tuple[float, float, float, float]]]] = {}
+    for vec in vectors:
+        if vec.page not in candidate_pages:
+            continue
+        if str(vec.metadata.get("paint_operator", "")) not in _FILLED_PAINT_OPERATORS:
+            continue
+        if not vec.points_pt:
+            continue
+        bb = _vector_bbox(vec)
+        c0 = int(math.floor(bb[0] / cell_size))
+        c1 = int(math.floor(bb[2] / cell_size))
+        r0 = int(math.floor(bb[1] / cell_size))
+        r1 = int(math.floor(bb[3] / cell_size))
+        # Skip huge filled background polygons from populating thousands of cells.
+        if (c1 - c0 + 1) * (r1 - r0 + 1) > 64:
+            continue
+        entry = (vec.element_id, bb)
+        for cx in range(c0, c1 + 1):
+            for cy in range(r0, r1 + 1):
+                filled_by_page_cell.setdefault((vec.page, cx, cy), []).append(entry)
+
+    embedded_ids: set[str] = set()
+    for ah in candidates:
+        bb = _vector_bbox(ah)
+        x0, y0, x1, y1 = bb[0] - radius_pt, bb[1] - radius_pt, bb[2] + radius_pt, bb[3] + radius_pt
+        c0 = int(math.floor(x0 / cell_size))
+        c1 = int(math.floor(x1 / cell_size))
+        r0 = int(math.floor(y0 / cell_size))
+        r1 = int(math.floor(y1 / cell_size))
+        seen_neighbors: set[str] = set()
+        for cx in range(c0, c1 + 1):
+            for cy in range(r0, r1 + 1):
+                for nid, nbb in filled_by_page_cell.get((ah.page, cx, cy), ()):
+                    if nid == ah.element_id or nid in seen_neighbors:
+                        continue
+                    if nbb[0] <= x1 and nbb[2] >= x0 and nbb[1] <= y1 and nbb[3] >= y0:
+                        seen_neighbors.add(nid)
+                        if len(seen_neighbors) >= min_neighbor_fills:
+                            break
+                if len(seen_neighbors) >= min_neighbor_fills:
+                    break
+            if len(seen_neighbors) >= min_neighbor_fills:
+                break
+        if len(seen_neighbors) >= min_neighbor_fills:
+            embedded_ids.add(ah.element_id)
+    return embedded_ids
+
+
 def _detect_segmented_homerun_arrowheads(
     vectors: Sequence[PdfVectorPathObservation],
     *,
@@ -16946,12 +17022,17 @@ class ElectricalPdfImporter:
             vectors,
             texts,
         )
+        tessellated_fill_arrowhead_ids = _filled_tessellation_arrowhead_ids(
+            homerun_arrowheads,
+            vectors,
+        )
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
             if arrowhead.page in circuit_excluded_pages:
                 continue
-            if arrowhead.metadata.get("synthetic_segmented_arrowhead") and not _is_symmetric_isosceles_arrowhead(
-                arrowhead.points_pt
+            if arrowhead.metadata.get("synthetic_segmented_arrowhead") and (
+                arrowhead.element_id in tessellated_fill_arrowhead_ids
+                or not _is_symmetric_isosceles_arrowhead(arrowhead.points_pt)
             ):
                 continue
             tb_right_x = title_block_right_x_by_page.get(arrowhead.page)

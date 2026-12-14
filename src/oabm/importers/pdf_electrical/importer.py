@@ -10437,6 +10437,154 @@ def _coincident_symbol_stroke_ids(
     return coincident
 
 
+def _keynote_callout_bubble_boxes_by_page(
+    vectors: Sequence[PdfVectorPathObservation],
+    texts: Sequence[PdfTextObservation],
+) -> dict[int, tuple[tuple[float, float, float, float], ...]]:
+    """Return bounding boxes of small closed or multi-segment keynote bubbles per page.
+
+    Supports both single closed/self-closing callout shapes (circles, ovals,
+    polygons) and multi-segment open-path capsules/pills (e.g. 2 bars + 2
+    semicircular arcs) that enclose a keynote label matching ``_KEYNOTE_NUMBER_RE``.
+    """
+    keynote_texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for text in texts:
+        if _KEYNOTE_NUMBER_RE.match(text.text.strip()):
+            keynote_texts_by_page.setdefault(text.page, []).append(text)
+    if not keynote_texts_by_page:
+        return {}
+
+    small_vecs_by_page: dict[int, list[tuple[PdfVectorPathObservation, tuple[float, float, float, float]]]] = {}
+    for vector in vectors:
+        if vector.page not in keynote_texts_by_page or len(vector.points_pt) < 2:
+            continue
+        bbox = _vector_bbox(vector)
+        if (bbox[2] - bbox[0]) > 46.0 or (bbox[3] - bbox[1]) > 44.0:
+            continue
+        small_vecs_by_page.setdefault(vector.page, []).append((vector, bbox))
+
+    result: dict[int, tuple[tuple[float, float, float, float], ...]] = {}
+    for page, page_texts in keynote_texts_by_page.items():
+        page_vecs = small_vecs_by_page.get(page)
+        if not page_vecs:
+            continue
+        boxes: list[tuple[float, float, float, float]] = []
+        for text in page_texts:
+            tx, ty = text.x_pt, text.y_pt
+            found = False
+            local_open: list[tuple[PdfVectorPathObservation, tuple[float, float, float, float]]] = []
+            for vector, bbox in page_vecs:
+                if bbox[2] < tx - 34.0 or bbox[0] > tx + 34.0 or bbox[3] < ty - 26.0 or bbox[1] > ty + 26.0:
+                    continue
+                is_single_loop = vector.closed or (
+                    len(vector.points_pt) >= 4
+                    and _distance_pt(
+                        vector.points_pt[0][0],
+                        vector.points_pt[0][1],
+                        vector.points_pt[-1][0],
+                        vector.points_pt[-1][1],
+                    )
+                    <= 1.0
+                )
+                if is_single_loop:
+                    w = bbox[2] - bbox[0]
+                    h = bbox[3] - bbox[1]
+                    if (
+                        6.0 <= w <= 45.0
+                        and 6.0 <= h <= 42.0
+                        and (bbox[0] - 4.0) <= tx <= (bbox[2] + 4.0)
+                        and (bbox[1] - 4.0) <= ty <= (bbox[3] + 4.0)
+                    ):
+                        boxes.append(bbox)
+                        found = True
+                        break
+                else:
+                    local_open.append((vector, bbox))
+            if found or len(local_open) < 2:
+                continue
+            # Build endpoint adjacency graph on local open vectors and extract 2-core
+            # (cycles such as 4-segment pills/capsules or diamonds), peeling off stems.
+            n_open = len(local_open)
+            adj_a: list[set[int]] = [set() for _ in range(n_open)]
+            adj_b: list[set[int]] = [set() for _ in range(n_open)]
+            for i in range(n_open):
+                p0_i = local_open[i][0].points_pt[0]
+                p1_i = local_open[i][0].points_pt[-1]
+                for j in range(i + 1, n_open):
+                    p0_j = local_open[j][0].points_pt[0]
+                    p1_j = local_open[j][0].points_pt[-1]
+                    if _distance_pt(p0_i[0], p0_i[1], p0_j[0], p0_j[1]) <= 1.5:
+                        adj_a[i].add(j); adj_a[j].add(i)
+                    if _distance_pt(p0_i[0], p0_i[1], p1_j[0], p1_j[1]) <= 1.5:
+                        adj_a[i].add(j); adj_b[j].add(i)
+                    if _distance_pt(p1_i[0], p1_i[1], p0_j[0], p0_j[1]) <= 1.5:
+                        adj_b[i].add(j); adj_a[j].add(i)
+                    if _distance_pt(p1_i[0], p1_i[1], p1_j[0], p1_j[1]) <= 1.5:
+                        adj_b[i].add(j); adj_b[j].add(i)
+            active = set(range(n_open))
+            changed = True
+            while changed:
+                changed = False
+                for idx in list(active):
+                    if not (adj_a[idx] & active) or not (adj_b[idx] & active):
+                        active.remove(idx)
+                        changed = True
+            if not active:
+                continue
+            visited: set[int] = set()
+            for start in sorted(active):
+                if start in visited:
+                    continue
+                comp: list[int] = []
+                stack = [start]
+                visited.add(start)
+                while stack:
+                    cur = stack.pop()
+                    comp.append(cur)
+                    for nb in (adj_a[cur] | adj_b[cur]) & active:
+                        if nb not in visited:
+                            visited.add(nb)
+                            stack.append(nb)
+                if len(comp) < 2 or len(comp) > 12:
+                    continue
+                min_x = min(local_open[k][1][0] for k in comp)
+                min_y = min(local_open[k][1][1] for k in comp)
+                max_x = max(local_open[k][1][2] for k in comp)
+                max_y = max(local_open[k][1][3] for k in comp)
+                w = max_x - min_x
+                h = max_y - min_y
+                if (
+                    6.0 <= w <= 45.0
+                    and 6.0 <= h <= 42.0
+                    and (min_x - 4.0) <= tx <= (max_x + 4.0)
+                    and (min_y - 4.0) <= ty <= (max_y + 4.0)
+                ):
+                    boxes.append((min_x, min_y, max_x, max_y))
+                    break
+        if boxes:
+            result[page] = tuple(boxes)
+    return result
+
+
+def _component_touches_keynote_bubble(
+    component: Sequence[PdfVectorPathObservation],
+    bubble_boxes: Sequence[tuple[float, float, float, float]],
+    *,
+    tolerance_pt: float,
+) -> bool:
+    if not bubble_boxes:
+        return False
+    pad = tolerance_pt + 1.5
+    for vector in component:
+        if not vector.points_pt:
+            continue
+        for px, py in (vector.points_pt[0], vector.points_pt[-1]):
+            for min_x, min_y, max_x, max_y in bubble_boxes:
+                if (min_x - pad) <= px <= (max_x + pad) and (min_y - pad) <= py <= (max_y + pad):
+                    return True
+    return False
+
+
 def _is_keynote_callout_cycle(
     component: Sequence[PdfVectorPathObservation],
     enclosing: PdfVectorPathObservation,
@@ -16794,6 +16942,10 @@ class ElectricalPdfImporter:
             recognized_panels,
             selected_page_numbers,
         )
+        keynote_bubble_boxes_by_page = _keynote_callout_bubble_boxes_by_page(
+            vectors,
+            texts,
+        )
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
             if arrowhead.page in circuit_excluded_pages:
@@ -17169,6 +17321,10 @@ class ElectricalPdfImporter:
                 if any(
                     _is_keynote_callout_cycle(component, cand, texts)
                     for cand in keynote_candidates
+                ) or _component_touches_keynote_bubble(
+                    component,
+                    keynote_bubble_boxes_by_page.get(page, ()),
+                    tolerance_pt=snap_tolerance_pt,
                 ):
                     continue
                 # An arrowed leader touching no recognized device is a
@@ -17192,7 +17348,13 @@ class ElectricalPdfImporter:
             enclosing = touching_unclaimed_closed(component) or component_encloses_area(component)
             if enclosing is not None:
                 reject_strict_branch(component)
-                if _is_keynote_callout_cycle(component, enclosing, texts):
+                if _is_keynote_callout_cycle(
+                    component, enclosing, texts
+                ) or _component_touches_keynote_bubble(
+                    component,
+                    keynote_bubble_boxes_by_page.get(page, ()),
+                    tolerance_pt=snap_tolerance_pt,
+                ):
                     continue
                 unresolved_circuits.append(
                     {

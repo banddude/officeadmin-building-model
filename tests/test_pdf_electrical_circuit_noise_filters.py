@@ -336,3 +336,46 @@ def test_homerun_arrowhead_apex_rejects_near_right_angle_and_asymmetric_corners(
         element_id="p1:asymmetric_v",
     )
     assert _homerun_arrowhead_apex(asymmetric_v) is None
+
+
+def test_keynote_callout_bubble_boxes_detects_four_segment_pill_and_leader() -> None:
+    from oabm.importers.pdf_electrical.importer import (
+        _component_touches_keynote_bubble,
+        _keynote_callout_bubble_boxes_by_page,
+    )
+    import math as _math
+
+    # 4-segment stadium/pill bubble (2 horizontal bars + 2 semicircular arcs) enclosing "3.1"
+    top_bar = PdfVectorPathObservation(
+        page=1, points_pt=((100.0, 114.0), (112.0, 114.0)), closed=False, element_id="p1:top"
+    )
+    bot_bar = PdfVectorPathObservation(
+        page=1, points_pt=((100.0, 100.0), (112.0, 100.0)), closed=False, element_id="p1:bot"
+    )
+    left_arc = PdfVectorPathObservation(
+        page=1,
+        points_pt=tuple(
+            (100.0 - 7.0 * _math.sin(_math.pi * i / 8), 100.0 + 14.0 * i / 8)
+            for i in range(9)
+        ),
+        closed=False,
+        element_id="p1:left_arc",
+    )
+    right_arc = PdfVectorPathObservation(
+        page=1,
+        points_pt=tuple(
+            (112.0 + 7.0 * _math.sin(_math.pi * i / 8), 100.0 + 14.0 * i / 8)
+            for i in range(9)
+        ),
+        closed=False,
+        element_id="p1:right_arc",
+    )
+    leader = PdfVectorPathObservation(
+        page=1, points_pt=((119.0, 107.0), (130.0, 107.0)), closed=False, element_id="p1:leader"
+    )
+    texts = (
+        PdfTextObservation(page=1, x_pt=106.0, y_pt=107.0, text="3.1", element_id="p1:kn_31"),
+    )
+    boxes = _keynote_callout_bubble_boxes_by_page((top_bar, bot_bar, left_arc, right_arc, leader), texts)
+    assert 1 in boxes and len(boxes[1]) == 1
+    assert _component_touches_keynote_bubble((leader,), boxes[1], tolerance_pt=1.5)

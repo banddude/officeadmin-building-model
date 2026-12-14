@@ -8,6 +8,7 @@ from oabm.importers.pdf_electrical import (
 from oabm.importers.pdf_electrical.importer import (
     _is_explicit_circuit_annotation,
     _right_title_block_x_by_page,
+    import_document,
 )
 
 
@@ -66,3 +67,62 @@ def test_right_title_block_x_by_page_requires_large_sheet_cues_and_no_panel_tags
         vectors=(),
     )
     assert _right_title_block_x_by_page(small_doc, small_doc.texts, {"LP"}, (1,)) == {}
+
+
+def test_right_title_block_excludes_untagged_logo_shape_devices() -> None:
+    """Shape-matched graphics inside a right-edge title block must not emit devices."""
+    def _duplex_symbol(prefix: str, cx: float, cy: float) -> list[PdfVectorPathObservation]:
+        r = 6.0
+        pts = [
+            (cx + r, cy),
+            (cx, cy + r),
+            (cx - r, cy),
+            (cx, cy - r),
+            (cx + r, cy),
+        ]
+        return [
+            PdfVectorPathObservation(
+                element_id=f"p1:vector:{prefix}_ring",
+                page=1,
+                points_pt=tuple(pts),
+                closed=True,
+            ),
+            PdfVectorPathObservation(
+                element_id=f"p1:vector:{prefix}_bar1",
+                page=1,
+                points_pt=((cx - 3.0, cy - 2.0), (cx + 3.0, cy - 2.0)),
+                closed=False,
+            ),
+            PdfVectorPathObservation(
+                element_id=f"p1:vector:{prefix}_bar2",
+                page=1,
+                points_pt=((cx - 3.0, cy + 2.0), (cx + 3.0, cy + 2.0)),
+                closed=False,
+            ),
+        ]
+
+    doc = PdfElectricalDocument(
+        source_id="synthetic-title-block-logo-devices",
+        page_count=1,
+        texts=(
+            PdfTextObservation("p1:text:0001", 1, "ELECTRICAL SYMBOL LEGEND", 150.0, 1700.0),
+            PdfTextObservation("p1:text:0002", 1, "DUPLEX RECEPTACLE", 210.0, 1650.0),
+            PdfTextObservation("p1:text:0003", 1, "SHEET NUMBER", 2750.0, 200.0),
+            PdfTextObservation("p1:text:0004", 1, "DRAWN BY", 2750.0, 260.0),
+            PdfTextObservation("p1:text:0005", 1, "NORTH", 2750.0, 500.0),
+            PdfTextObservation("p1:text:0006", 1, "E1.0", 2950.0, 150.0),
+        ),
+        vectors=(
+            *_duplex_symbol("legend", 160.0, 1650.0),
+            *_duplex_symbol("plan1", 800.0, 900.0),
+            *_duplex_symbol("plan2", 1100.0, 900.0),
+            *_duplex_symbol("logo1", 2820.0, 620.0),
+        ),
+    )
+
+    model = import_document(doc)
+    positions = sorted(
+        round(d.attributes["pdf_electrical"]["source_position_pt"]["x"], 1)
+        for d in model.electrical_devices
+    )
+    assert positions == [800.0, 1100.0]

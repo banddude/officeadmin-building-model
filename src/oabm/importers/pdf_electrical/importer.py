@@ -2704,6 +2704,71 @@ def _is_explicit_circuit_annotation(
     return not _text_entity_hits(text)
 
 
+_FIXTURE_TYPE_CODE_RE = re.compile(r"^([A-Z]{1,4})\s*-\s*(\d{1,3})$", re.IGNORECASE)
+_FIXTURE_LEGEND_DESC_RE = re.compile(
+    r"\b(?:LIGHT\s+FIXTURE|LED\s+FIXTURE|FIXTURE|LUMINAIRE|DOWNLIGHT|TROFFER|"
+    r"SCONCE|PENDANT|WALL\s+WASHER|EXIT\s+SIGN|STRIP\s+LIGHT)\b",
+    re.IGNORECASE,
+)
+
+
+def _legend_fixture_type_tag_text_ids(
+    texts: Sequence[PdfTextObservation],
+    *,
+    recognized_panels: Iterable[str],
+) -> set[str]:
+    """Return text IDs of legend-defined lighting fixture type codes.
+
+    Architectural/lighting plans frequently define fixture type codes such as
+    ``LF-1``, ``LF-2``, or ``F-1`` in a legend row directly beside a fixture
+    description (e.g. ``NEW 2X4 LED LIGHT FIXTURE``) and repeat those codes
+    beside fixtures on the plan. When the prefix is not a recognized panelboard,
+    those codes are fixture type labels rather than panel/circuit assignments.
+    """
+    panel_set = {_normalize_tag(panel) for panel in recognized_panels}
+    by_page: dict[int, list[PdfTextObservation]] = {}
+    for obs in texts:
+        by_page.setdefault(obs.page, []).append(obs)
+
+    fixture_codes: set[str] = set()
+    for page_texts in by_page.values():
+        desc_obs = [
+            obs for obs in page_texts if _FIXTURE_LEGEND_DESC_RE.search(obs.text)
+        ]
+        if not desc_obs:
+            continue
+        for obs in page_texts:
+            cleaned = " ".join(obs.text.split())
+            match = _FIXTURE_TYPE_CODE_RE.fullmatch(cleaned)
+            if match is None:
+                continue
+            prefix = _normalize_tag(match.group(1))
+            if prefix in panel_set:
+                continue
+            code = f"{prefix}-{int(match.group(2))}"
+            for desc in desc_obs:
+                if desc.element_id == obs.element_id:
+                    continue
+                dx = desc.x_pt - obs.x_pt
+                dy = abs(desc.y_pt - obs.y_pt)
+                if 0.0 < dx <= 160.0 and dy <= 18.0:
+                    fixture_codes.add(code)
+                    break
+
+    if not fixture_codes:
+        return set()
+    excluded: set[str] = set()
+    for obs in texts:
+        cleaned = " ".join(obs.text.split())
+        match = _FIXTURE_TYPE_CODE_RE.fullmatch(cleaned)
+        if match is None:
+            continue
+        code = f"{_normalize_tag(match.group(1))}-{int(match.group(2))}"
+        if code in fixture_codes:
+            excluded.add(obs.element_id)
+    return excluded
+
+
 def _panel_schedule_circuits(
     texts: Sequence[PdfTextObservation],
     vectors: Sequence[PdfVectorPathObservation],
@@ -3459,16 +3524,26 @@ def _detect_segmented_homerun_arrowheads(
 def _homerun_arrowhead_apex(
     vector: PdfVectorPathObservation,
 ) -> tuple[float, float] | None:
-    if len(vector.points_pt) != 3:
+    if len(vector.points_pt) != 3 or vector.closed:
         return None
     first, apex, last = vector.points_pt
     left = (first[0] - apex[0], first[1] - apex[1])
     right = (last[0] - apex[0], last[1] - apex[1])
     cross = left[0] * right[1] - left[1] * right[0]
     dot = left[0] * right[0] + left[1] * right[1]
+    if cross == 0.0 or dot <= 0.0:
+        return None
+    left_len = math.hypot(left[0], left[1])
+    right_len = math.hypot(right[0], right[1])
+    if left_len == 0.0 or right_len == 0.0:
+        return None
+    # Reject nearly-collinear folded-back strokes (< ~3 deg opening angle)
+    # such as text-masking or hatching artifacts that are not real V arrowheads.
+    if abs(cross) / (left_len * right_len) < 0.05:
+        return None
     # An open, nondegenerate V with an acute tip is an arrowhead regardless of
     # its absolute size on the sheet. Length cutoffs rejected lawful arrows.
-    return apex if not vector.closed and cross != 0.0 and dot > 0.0 else None
+    return apex
 
 
 def _arrowhead_touches_path(
@@ -16675,7 +16750,14 @@ class ElectricalPdfImporter:
             selected_page_numbers,
             circuit_device_pages,
         )
-        circuit_excluded_text_ids = schedule_text_ids | legend_text_ids
+        circuit_excluded_text_ids = (
+            schedule_text_ids
+            | legend_text_ids
+            | _legend_fixture_type_tag_text_ids(
+                texts,
+                recognized_panels=recognized_panels,
+            )
+        )
         title_block_right_x_by_page = _right_title_block_x_by_page(
             document,
             texts,

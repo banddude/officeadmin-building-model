@@ -8,7 +8,9 @@ from oabm.importers.pdf_electrical import (
 from oabm.importers.pdf_electrical.importer import (
     _coincident_symbol_stroke_ids,
     _is_explicit_circuit_annotation,
+    _homerun_arrowhead_apex,
     _is_keynote_callout_cycle,
+    _legend_fixture_type_tag_text_ids,
     _right_title_block_x_by_page,
     import_document,
 )
@@ -209,3 +211,53 @@ def test_is_keynote_callout_cycle_matches_small_numbered_bubbles_only() -> None:
         PdfTextObservation(page=1, x_pt=340.0, y_pt=330.0, text="4", element_id="p1:t4"),
     )
     assert not _is_keynote_callout_cycle((large_box,), large_box, room_num)
+
+
+def test_homerun_arrowhead_apex_rejects_collinear_folded_strokes() -> None:
+    # Genuine acute V arrowhead is accepted (including light strokes on dark backgrounds)
+    valid_arrow = PdfVectorPathObservation(
+        page=1,
+        points_pt=((108.0, 103.0), (100.0, 100.0), (108.0, 97.0)),
+        closed=False,
+        element_id="p1:v_valid",
+        metadata={"stroke_gray": 0.0, "line_width_pt": 0.72},
+    )
+    assert _homerun_arrowhead_apex(valid_arrow) == (100.0, 100.0)
+
+    white_valid_arrow = PdfVectorPathObservation(
+        page=1,
+        points_pt=((108.0, 103.0), (100.0, 100.0), (108.0, 97.0)),
+        closed=False,
+        element_id="p1:v_white_valid",
+        metadata={"stroke_gray": 1.0, "line_width_pt": 1.0},
+    )
+    assert _homerun_arrowhead_apex(white_valid_arrow) == (100.0, 100.0)
+
+    # Nearly-collinear folded-back stroke (< 3 deg opening angle) is rejected
+    folded_line = PdfVectorPathObservation(
+        page=1,
+        points_pt=((128.0, 100.0), (100.0, 100.0), (127.0, 100.1)),
+        closed=False,
+        element_id="p1:v_flat",
+        metadata={"stroke_gray": 0.0, "line_width_pt": 0.5},
+    )
+    assert _homerun_arrowhead_apex(folded_line) is None
+
+
+def test_legend_fixture_type_tag_text_ids_excludes_legend_defined_fixture_codes_only() -> None:
+    texts = (
+        PdfTextObservation(page=1, x_pt=900.0, y_pt=600.0, text="FX-1", element_id="p1:leg1"),
+        PdfTextObservation(page=1, x_pt=960.0, y_pt=598.0, text="NEW 2X4 LED LIGHT FIXTURE", element_id="p1:desc1"),
+        PdfTextObservation(page=1, x_pt=900.0, y_pt=560.0, text="FX-2", element_id="p1:leg2"),
+        PdfTextObservation(page=1, x_pt=960.0, y_pt=560.0, text="RECESSED DOWNLIGHT", element_id="p1:desc2"),
+        PdfTextObservation(page=1, x_pt=250.0, y_pt=400.0, text="FX-1", element_id="p1:plan1"),
+        PdfTextObservation(page=1, x_pt=350.0, y_pt=400.0, text="FX-2", element_id="p1:plan2"),
+        PdfTextObservation(page=1, x_pt=450.0, y_pt=400.0, text="UP-1", element_id="p1:unknown_panel"),
+    )
+    excluded = _legend_fixture_type_tag_text_ids(texts, recognized_panels={"LP1"})
+    assert excluded == {"p1:leg1", "p1:leg2", "p1:plan1", "p1:plan2"}
+    assert "p1:unknown_panel" not in excluded
+
+    # If a recognized panel shares the prefix, do not exclude it
+    excluded_with_panel = _legend_fixture_type_tag_text_ids(texts, recognized_panels={"FX"})
+    assert excluded_with_panel == set()

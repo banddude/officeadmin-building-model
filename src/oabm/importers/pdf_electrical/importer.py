@@ -13181,7 +13181,7 @@ def _recognize_lighting_plan_troffer_patterns(
             page_texts[0],
         )
         lbox = legend_boxes.get(page)
-        by_angle: dict[int, list[tuple[PdfVectorPathObservation, float, float, float, float]]] = {}
+        raw_segs: list[tuple[float, PdfVectorPathObservation, float, float, float, float, float]] = []
         for v in vecs_by_page.get(page, ()):
             if len(v.points_pt) != 2:
                 continue
@@ -13195,18 +13195,48 @@ def _recognize_lighting_plan_troffer_patterns(
             stroke_gray = v.metadata.get("stroke_gray")
             if isinstance(stroke_gray, (int, float)) and stroke_gray >= 0.5:
                 continue
-            ang_rad = math.atan2(y1 - y0, x1 - x0) % math.pi
-            bucket = int(round(math.degrees(ang_rad) / 2.0)) % 90
-            bucket_rad = math.radians(bucket * 2.0)
-            ca, sa = math.cos(bucket_rad), math.sin(bucket_rad)
-            u0 = x0 * ca + y0 * sa
-            u1 = x1 * ca + y1 * sa
-            u_min, u_max = (u0, u1) if u0 <= u1 else (u1, u0)
-            w_val = -x0 * sa + y0 * ca
-            by_angle.setdefault(bucket, []).append((v, u_min, u_max, w_val, length))
+            ang_deg = math.degrees(math.atan2(y1 - y0, x1 - x0) % math.pi)
+            raw_segs.append((ang_deg, v, x0, y0, x1, y1, length))
+
+        # Cluster segment orientations by angular proximity (<= 2 deg circularly mod 180 deg)
+        # so 45-deg / 135-deg rotated fixtures never split across a fixed bucket boundary.
+        angle_clusters: list[list[tuple[float, PdfVectorPathObservation, float, float, float, float, float]]] = []
+        if raw_segs:
+            raw_segs.sort(key=lambda item: item[0])
+            cur = [raw_segs[0]]
+            for item in raw_segs[1:]:
+                if item[0] - cur[-1][0] <= 2.0 and item[0] - cur[0][0] <= 4.0:
+                    cur.append(item)
+                else:
+                    angle_clusters.append(cur)
+                    cur = [item]
+            angle_clusters.append(cur)
+            if len(angle_clusters) > 1:
+                wrap_gap = (angle_clusters[0][0][0] + 180.0) - angle_clusters[-1][-1][0]
+                wrap_span = (angle_clusters[0][-1][0] + 180.0) - angle_clusters[-1][0][0]
+                if wrap_gap <= 2.0 and wrap_span <= 4.0:
+                    angle_clusters[0] = angle_clusters[-1] + angle_clusters[0]
+                    angle_clusters.pop()
+
+        by_angle: list[list[tuple[PdfVectorPathObservation, float, float, float, float]]] = []
+        for cluster in angle_clusters:
+            if len(cluster) < 24:
+                continue
+            sin_sum = sum(math.sin(2.0 * math.radians(it[0])) for it in cluster)
+            cos_sum = sum(math.cos(2.0 * math.radians(it[0])) for it in cluster)
+            mean_rad = (0.5 * math.atan2(sin_sum, cos_sum)) % math.pi
+            ca, sa = math.cos(mean_rad), math.sin(mean_rad)
+            projected: list[tuple[PdfVectorPathObservation, float, float, float, float]] = []
+            for _ang, v, x0, y0, x1, y1, length in cluster:
+                u0 = x0 * ca + y0 * sa
+                u1 = x1 * ca + y1 * sa
+                u_min, u_max = (u0, u1) if u0 <= u1 else (u1, u0)
+                w_val = -x0 * sa + y0 * ca
+                projected.append((v, u_min, u_max, w_val, length))
+            by_angle.append(projected)
 
         raw_blocks: list[tuple[float, float, float, float, list[PdfVectorPathObservation]]] = []
-        for _bucket, segs in by_angle.items():
+        for segs in by_angle:
             if len(segs) < 24:
                 continue
             segs.sort(key=lambda item: (item[3], item[1]))

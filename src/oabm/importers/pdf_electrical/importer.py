@@ -2690,6 +2690,14 @@ def _is_explicit_circuit_annotation(
         # (e.g. ``MDL-40,``) are not circuit annotations when the prefix is not
         # a recognized panel; recognized panels still fail closed on ``LP-1,``.
         return False
+    if re.search(
+        r"\b(?:AVE|AVENUE|BLVD|BOULEVARD|ST|STREET|RD|ROAD|DR|DRIVE|PKWY|PARKWAY|HWY|HIGHWAY|FWY|FREEWAY|WAY|LN|LANE|CT|COURT|PL|PLACE|CIR|CIRCLE|EXPY|EXPRESSWAY)\.?\b",
+        cleaned,
+        re.IGNORECASE,
+    ):
+        # Street addresses and highway/cross-street callouts (e.g. ``I-405/MAIN AVE.``)
+        # are never panel/circuit tags when the prefix is not a recognized panel.
+        return False
     circuit_tokens = [item.strip() for item in match.group("circuits").split(",")]
     if any(len(tok) > 3 or (len(tok) > 1 and tok.startswith("0")) for tok in circuit_tokens):
         return False
@@ -10264,6 +10272,56 @@ _TITLE_BLOCK_CUE_RE = re.compile(
     r"\b(?:DRAWING\s+NUMBER|SHEET\s+NUMBER|SHEET\s+TITLE|DRAWN\s+BY|CHECKED\s+BY|PROJECT\s+(?:NO|NUMBER)|ISSUE\s+DATE)\b",
     re.IGNORECASE,
 )
+_TITLE_BLOCK_ARROW_EXCLUSION_CUE_RE = re.compile(
+    r"\b(?:DRAWING\s+NUMBER|SHEET\s+NUMBER|SHEET\s+TITLE|DRAWN\s+BY|CHECKED\s+BY|PROJECT\s+(?:NO|NUMBER|DIRECTOR)|ISSUE\s+(?:DATE|DESCRIPTION)|CITY\s+STAMP|CONSULTANT|REVISION|NORTH)\b",
+    re.IGNORECASE,
+)
+
+
+def _right_title_block_x_by_page(
+    document: PdfElectricalDocument,
+    texts: Sequence[PdfTextObservation],
+    recognized_panels: Iterable[str],
+    page_numbers: Iterable[int],
+) -> dict[int, float]:
+    """Return right-edge title-block X cutoff per page when corroborated by title-block cues."""
+    from .sheet_selection import TITLE_BLOCK_BAND_FRACTION, _title_block_band
+
+    panel_set = set(recognized_panels)
+    cutoffs: dict[int, float] = {}
+    texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for obs in texts:
+        texts_by_page.setdefault(obs.page, []).append(obs)
+    for page in page_numbers:
+        page_texts = texts_by_page.get(page, ())
+        if not page_texts:
+            continue
+        min_x, _min_y, max_x, _max_y = _title_block_band(document, page, page_texts)
+        width = max_x - min_x
+        if width < 1000.0:
+            continue
+        right_x = max_x - TITLE_BLOCK_BAND_FRACTION * width
+        cue_xs = [
+            obs.x_pt
+            for obs in page_texts
+            if obs.x_pt >= right_x and _TITLE_BLOCK_ARROW_EXCLUSION_CUE_RE.search(obs.text)
+        ]
+        if len(cue_xs) < 2:
+            continue
+        tb_left_x = max(right_x, min(cue_xs) - 20.0)
+        if panel_set and any(
+            obs.x_pt >= tb_left_x
+            and _match_concatenated_homerun_tags(obs.text, panel_set) is not None
+            or (
+                obs.x_pt >= tb_left_x
+                and (m := _HOMERUN_TAG_RE.search(obs.text)) is not None
+                and _normalize_tag(m.group("panel")) in panel_set
+            )
+            for obs in page_texts
+        ):
+            continue
+        cutoffs[page] = tb_left_x
+    return cutoffs
 _WRAPPED_REF_ABOVE_RE = re.compile(
     r"(?:^(?:REFER\s+TO|SEE|PER)\b|\b(?:REFER\s+TO|SEE|PER)\s*$)",
     re.IGNORECASE,
@@ -16425,10 +16483,21 @@ class ElectricalPdfImporter:
             circuit_device_pages,
         )
         circuit_excluded_text_ids = schedule_text_ids | legend_text_ids
+        title_block_right_x_by_page = _right_title_block_x_by_page(
+            document,
+            texts,
+            recognized_panels,
+            selected_page_numbers,
+        )
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
             if arrowhead.page in circuit_excluded_pages:
                 continue
+            tb_right_x = title_block_right_x_by_page.get(arrowhead.page)
+            if tb_right_x is not None:
+                ab = _vector_bbox(arrowhead)
+                if (ab[0] + ab[2]) / 2.0 >= tb_right_x:
+                    continue
             arrow_frame_box = legend_frame_boxes.get(arrowhead.page)
             if arrow_frame_box is not None:
                 ab = _vector_bbox(arrowhead)

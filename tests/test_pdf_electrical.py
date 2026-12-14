@@ -8831,6 +8831,54 @@ def test_lighting_plan_rotated_troffer_pattern_recognition_and_gate() -> None:
     assert [d for d in power_model.electrical_devices if d.device_type == "luminaire"] == []
 
 
+def test_lighting_plan_rotated_troffer_pattern_survives_angle_bucket_boundary_jitter() -> None:
+    import math
+    from oabm.importers.pdf_electrical import import_document
+
+    def _make_jittered_troffers(
+        centers: list[tuple[float, float]], base_deg: float
+    ) -> tuple[PdfVectorPathObservation, ...]:
+        vecs: list[PdfVectorPathObservation] = []
+        idx = 0
+        for cx, cy in centers:
+            for k, offset in enumerate((-13.5, -12.5, -11.5, -2.0, 2.0, 11.5, 12.5, 13.5)):
+                # Alternate +/-0.15 deg across the 135.0 deg (67.5) and 0/180 deg boundaries
+                deg = base_deg + (-0.15 if k % 2 == 0 else 0.15)
+                rad = math.radians(deg)
+                ca, sa = math.cos(rad), math.sin(rad)
+                nx, ny = -sa, ca
+                x0 = cx - 27.0 * ca + offset * nx
+                y0 = cy - 27.0 * sa + offset * ny
+                x1 = cx + 27.0 * ca + offset * nx
+                y1 = cy + 27.0 * sa + offset * ny
+                vecs.append(
+                    PdfVectorPathObservation(
+                        element_id=f"p1:vj{idx}",
+                        page=1,
+                        points_pt=((x0, y0), (x1, y1)),
+                        closed=False,
+                        metadata={"stroke_gray": 0.0, "paint_operator": "S"},
+                    )
+                )
+                idx += 1
+        return tuple(vecs)
+
+    centers = [(200.0 + i * 100.0, 300.0) for i in range(5)]
+    for base_deg in (135.0, 0.0):
+        doc = PdfElectricalDocument(
+            source_id=f"synthetic_jitter_{int(base_deg)}.pdf",
+            page_count=1,
+            texts=(
+                PdfTextObservation("p1:t0", 1, "LIGHTING CEILING PLAN", 400.0, 50.0, 12.0),
+                PdfTextObservation("p1:t1", 1, "PROVIDE 2X4 TROFFER FIXTURE PER PLAN", 750.0, 600.0, 8.0),
+            ),
+            vectors=_make_jittered_troffers(centers, base_deg),
+        )
+        model = import_document(doc)
+        luminaires = [d for d in model.electrical_devices if d.device_type == "luminaire"]
+        assert len(luminaires) == 5, f"expected 5 luminaires at base_deg={base_deg}, got {len(luminaires)}"
+
+
 def test_sheet_index_skips_non_plan_sheets_and_keeps_combined_plan_sheets() -> None:
     from oabm.importers.pdf_electrical.importer import _resolve_explicit_legend_references
 

@@ -17759,10 +17759,14 @@ class ElectricalPdfImporter:
             for entity in devices
             if entity.id in entity_source_positions
         }
-        circuit_excluded_pages = circuit_legend_only_pages | _non_plan_circuit_excluded_pages(
-            texts,
-            selected_page_numbers,
-            circuit_device_pages,
+        circuit_excluded_pages = (
+            set(excluded_reasons)
+            | circuit_legend_only_pages
+            | _non_plan_circuit_excluded_pages(
+                texts,
+                selected_page_numbers,
+                circuit_device_pages,
+            )
         )
         circuit_excluded_text_ids = (
             schedule_text_ids

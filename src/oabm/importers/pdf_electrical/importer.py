@@ -4053,6 +4053,8 @@ def _detect_segmented_homerun_arrowheads(
                     cos_angle = (v1[0] * v2[0] + v1[1] * v2[1]) / denom
                     if cos_angle < 0.7:
                         continue
+                    if not _is_symmetric_isosceles_arrowhead((b1_pt, apex_pt, b2_pt)):
+                        continue
                     seg_ids = (leg1_s, leg2_s, base_s)
                     sort_key = min(segs[i].element_id for i in seg_ids)
                     candidates.append((sort_key, seg_ids, b1_pt, apex_pt, b2_pt))
@@ -4123,6 +4125,8 @@ def _detect_segmented_homerun_arrowheads(
             continue
         cos_angle = (v1[0] * v2[0] + v1[1] * v2[1]) / denom
         if cos_angle < 0.7:
+            continue
+        if not _is_symmetric_isosceles_arrowhead((b1_pt, apex_pt, b2_pt)):
             continue
         consumed_ids.add(vector.element_id)
         existing_apices = detected_apices_by_page.setdefault(vector.page, [])

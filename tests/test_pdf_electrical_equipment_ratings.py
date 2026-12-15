@@ -109,3 +109,24 @@ def test_stacked_equipment_rating_lines_handle_bus_shx_phase_aic_nema_and_stepdo
 
     assert by_name["P2"].rated_voltage_v == 208.0
     assert by_name["P2"].system == "208/120V-3ph"
+
+
+def test_kilovolt_and_fault_current_paired_shx_phase_ratings():
+    from oabm.importers.pdf_electrical.importer import (
+        _extract_voltage,
+        _is_pure_equipment_rating_line,
+    )
+
+    assert _is_pure_equipment_rating_line("5KV")
+    assert _is_pure_equipment_rating_line("13.8KV")
+    assert _is_pure_equipment_rating_line("4.16/2.4KV")
+    assert _is_pure_equipment_rating_line("30, 14KA")
+    assert not _is_pure_equipment_rating_line("30, SEE NOTE 1")
+
+    assert _extract_voltage(["HIGH VOLTAGE SWITCH 'SW-1'", "5KV"]) == (5000.0, "5KV")
+    assert _extract_voltage(["4.16/2.4KV", "3PH, 4W"]) == (4160.0, "4.16/2.4KV-3ph")
+    assert _extract_voltage(["100A", "480/277V,", "30, 14KA", "NEMA 3R"]) == (
+        480.0,
+        "480/277V-3ph",
+    )
+    assert _extract_voltage(["100KVA"]) == (None, None)

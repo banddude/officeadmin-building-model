@@ -2205,11 +2205,11 @@ _SCHEDULE_CIRCUIT_RANGE_RE = re.compile(r"^\s*(?P<start>\d+)\s*[-–—]\s*(?P<e
 _SCHEDULE_CIRCUIT_LIST_RE = re.compile(r"^\s*\d+(?:\s*,\s*\d+)+\s*$")
 _POLES_RE = re.compile(r"\b(?P<poles>[1234])\s*P\b", re.IGNORECASE)
 _PHASE_RE = re.compile(
-    r"\b(?P<phase>[123])(?:\s*(?:PH(?:ASE)?|[\u00d8\u03a6])\b|(?:P|0)(?=\s*[,/]?\s*[234]\s*W(?:IRE)?\b))",
+    r"\b(?P<phase>[123])(?:\s*(?:PH(?:ASE)?|[\u00d8\u03a6])\b|(?:P|0)(?=\s*[,/]?\s*(?:[234]\s*W(?:IRE)?\b|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:KAIC|AIC|KA)\b)))",
     re.IGNORECASE,
 )
 _VOLTAGE_RE = re.compile(
-    r"\b(?P<v1>\d+(?:\.\d+)?)Y?(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*V\b",
+    r"\b(?P<v1>\d+(?:\.\d+)?)Y?(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*(?P<unit>K?V)\b",
     re.IGNORECASE,
 )
 _INLINE_STATUS_PREFIX_RE = re.compile(
@@ -2218,7 +2218,7 @@ _INLINE_STATUS_PREFIX_RE = re.compile(
 )
 _EQUIPMENT_RATING_TOKEN_RE = re.compile(
     r"(?:"
-    r"(?:\d+(?:\.\d+)?\s*[:\-\u2013\u2014]\s*)?\d+(?:\.\d+)?Y?(?:\s*/\s*\d+(?:\.\d+)?)?\s*V(?:AC)?\b"
+    r"(?:\d+(?:\.\d+)?\s*[:\-\u2013\u2014]\s*)?\d+(?:\.\d+)?Y?(?:\s*/\s*\d+(?:\.\d+)?)?\s*K?V(?:AC)?\b"
     r"|\b(?:4160|480|48OV|240|208)\b(?=\s*[,/]\s*[123](?:\s*(?:PH(?:ASE)?|[\u00d8\u03a6])\b|(?:P|0)\s*[,/]?\s*[234]\s*W))"
     r"|\d{1,3}(?:,\d{3})+\s*(?:AIC|KAIC|AMPS?|A)\b"
     r"|\d+(?:\.\d+)?\s*(?:AMPS?|A)(?:\s+(?:BUS|MCB|MLO|MAIN|AF|AT))?\b"
@@ -15186,9 +15186,10 @@ def _extract_voltage(texts: Iterable[str]) -> tuple[float | None, str | None]:
         match = _VOLTAGE_RE.search(text)
         if not match:
             continue
-        values = [float(match.group("v1"))]
+        scale = 1000.0 if (match.group("unit") or "").upper() == "KV" else 1.0
+        values = [float(match.group("v1")) * scale]
         if match.group("v2"):
-            values.append(float(match.group("v2")))
+            values.append(float(match.group("v2")) * scale)
         candidate = tuple(values)
         if (
             max(candidate) > max(best_values, default=0.0)

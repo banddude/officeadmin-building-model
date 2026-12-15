@@ -130,3 +130,46 @@ def test_kilovolt_and_fault_current_paired_shx_phase_ratings():
         "480/277V-3ph",
     )
     assert _extract_voltage(["100KVA"]) == (None, None)
+
+
+def test_tabular_phase_wire_and_panel_schedule_header_voltage_inheritance():
+    from oabm.importers.pdf_electrical.importer import _extract_voltage
+
+    assert _extract_voltage(["VOLTAGE 120/ 208 V", "PHASE WIRE 3 4"]) == (
+        208.0,
+        "120/208V-3ph",
+    )
+    assert _extract_voltage(["480/277V", "PHASE: 3"]) == (
+        480.0,
+        "480/277V-3ph",
+    )
+    assert _extract_voltage(["208/120V", "PHASE 2 OF PROJECT"]) == (
+        208.0,
+        "208/120V",
+    )
+
+    # Synthetic panelboard with no rating adjacent to its tag inherits voltage/system
+    # from its confirmed panel schedule header without bleeding from an adjacent schedule.
+    doc = _doc(
+        PdfTextObservation(element_id="h1", page=1, text="PANEL 'LP1'", x_pt=100.0, y_pt=500.0),
+        PdfTextObservation(element_id="v1", page=1, text="VOLTAGE 120/ 208 V", x_pt=420.0, y_pt=500.0),
+        PdfTextObservation(element_id="p1", page=1, text="PHASE WIRE 3 4", x_pt=420.0, y_pt=460.0),
+        PdfTextObservation(element_id="hdr1", page=1, text="CKT DESCRIPTION TRIP POLES CKT", x_pt=100.0, y_pt=420.0),
+        PdfTextObservation(element_id="r1", page=1, text="1 LIGHTING 20 1 2", x_pt=100.0, y_pt=400.0),
+        PdfTextObservation(element_id="r2", page=1, text="3 RECEPTACLES 20 1 4", x_pt=100.0, y_pt=385.0),
+        PdfTextObservation(element_id="r3", page=1, text="5 SPARE 20 1 6", x_pt=100.0, y_pt=370.0),
+        # Second adjacent panel schedule to the right with a different voltage
+        PdfTextObservation(element_id="h2", page=1, text="PANEL 'HP1'", x_pt=600.0, y_pt=500.0),
+        PdfTextObservation(element_id="v2", page=1, text="VOLTAGE 480/277 V", x_pt=900.0, y_pt=500.0),
+        PdfTextObservation(element_id="p2", page=1, text="PHASE WIRE 3 4", x_pt=900.0, y_pt=460.0),
+        PdfTextObservation(element_id="hdr2", page=1, text="CKT DESCRIPTION TRIP POLES CKT", x_pt=600.0, y_pt=420.0),
+        PdfTextObservation(element_id="r4", page=1, text="1 MOTOR 30 3 2", x_pt=600.0, y_pt=400.0),
+        PdfTextObservation(element_id="r5", page=1, text="3 HVAC 40 3 4", x_pt=600.0, y_pt=385.0),
+        PdfTextObservation(element_id="r6", page=1, text="5 SPARE 20 1 6", x_pt=600.0, y_pt=370.0),
+    )
+    model = import_document(doc)
+    by_name = {eq.name: eq for eq in model.electrical_equipment}
+    assert by_name["LP1"].rated_voltage_v == 208.0
+    assert by_name["LP1"].system == "120/208V-3ph"
+    assert by_name["HP1"].rated_voltage_v == 480.0
+    assert by_name["HP1"].system == "480/277V-3ph"

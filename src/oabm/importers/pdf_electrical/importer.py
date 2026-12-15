@@ -2249,6 +2249,10 @@ _PHASE_RE = re.compile(
     r"\b(?P<phase>[123])(?:\s*(?:PH(?:ASE)?|[\u00d8\u03a6])\b|(?:P|0)(?=\s*[,/]?\s*(?:[234]\s*W(?:IRE)?\b|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:KAIC|AIC|KA)\b)))",
     re.IGNORECASE,
 )
+_TABULAR_PHASE_RE = re.compile(
+    r"\bPHASE(?:\s+WIRE\s+(?P<phase_pw>[123])\s+[234]|\s*[:\-]\s*(?P<phase_colon>[123]))\b",
+    re.IGNORECASE,
+)
 _VOLTAGE_RE = re.compile(
     r"\b(?P<v1>\d+(?:\.\d+)?)Y?(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*(?P<unit>K?V)\b",
     re.IGNORECASE,
@@ -3104,6 +3108,70 @@ def _panel_schedule_circuits(
             schedules[panel_tag].add(circuit)
             consumed_ids.add(row.element_id)
     return schedules, consumed_ids, confirmed
+
+def _panel_schedule_header_voltages(
+    texts: Sequence[PdfTextObservation],
+    *,
+    confirmed_panels: set[str],
+) -> dict[str, tuple[float, str]]:
+    """Extract (rated_voltage_v, system) from confirmed panel schedule headers."""
+    if not confirmed_panels:
+        return {}
+    headings: list[tuple[PdfTextObservation, str]] = []
+    seen_ids: set[str] = set()
+    for item in texts:
+        match = _match_panel_schedule_heading(item.text)
+        if match is not None:
+            panel_tag = _normalize_tag(match.group("panel"))
+            if panel_tag in confirmed_panels:
+                headings.append((item, panel_tag))
+                seen_ids.add(item.element_id)
+            continue
+        bare_match = _PANEL_SCHEDULE_BARE_HEADING_RE.fullmatch(item.text)
+        if bare_match is not None:
+            panel_tag = _normalize_tag(bare_match.group("panel"))
+            if panel_tag in confirmed_panels:
+                headings.append((item, panel_tag))
+                seen_ids.add(item.element_id)
+
+    texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for item in texts:
+        texts_by_page.setdefault(item.page, []).append(item)
+
+    ratings: dict[str, tuple[float, str]] = {}
+    for heading, panel_tag in headings:
+        if panel_tag in ratings:
+            continue
+        page_texts = texts_by_page.get(heading.page, ())
+        other_headings = [
+            h for h, _tag in headings if h.page == heading.page and h.element_id != heading.element_id
+        ]
+        right_bound = min(
+            [heading.x_pt + 450.0]
+            + [
+                other.x_pt - 10.0
+                for other in other_headings
+                if other.x_pt > heading.x_pt + 40.0 and abs(other.y_pt - heading.y_pt) <= 120.0
+            ]
+        )
+        bottom_bound = max(
+            [heading.y_pt - 90.0]
+            + [
+                other.y_pt + 10.0
+                for other in other_headings
+                if other.y_pt < heading.y_pt - 20.0 and abs(other.x_pt - heading.x_pt) <= 200.0
+            ]
+        )
+        header_texts = [
+            item.text
+            for item in page_texts
+            if heading.x_pt - 40.0 <= item.x_pt <= right_bound
+            and bottom_bound <= item.y_pt <= heading.y_pt + 20.0
+        ]
+        rated_voltage_v, system = _extract_voltage(header_texts)
+        if rated_voltage_v is not None and system is not None:
+            ratings[panel_tag] = (rated_voltage_v, system)
+    return ratings
 
 
 def _two_sided_panel_schedule_rows(
@@ -15253,6 +15321,12 @@ def _extract_voltage(texts: Iterable[str]) -> tuple[float | None, str | None]:
         if phase_match:
             phase = phase_match.group("phase")
             break
+    if phase is None:
+        for text in texts:
+            tabular_match = _TABULAR_PHASE_RE.search(text)
+            if tabular_match:
+                phase = tabular_match.group("phase_pw") or tabular_match.group("phase_colon")
+                break
     system = raw_system + (f"-{phase}ph" if phase else "")
     return max(best_values), system
 
@@ -17073,6 +17147,26 @@ class ElectricalPdfImporter:
             vectors,
             recognized_panels=set(recognized_panels),
         )
+        if confirmed_schedules:
+            schedule_ratings = _panel_schedule_header_voltages(
+                texts,
+                confirmed_panels=confirmed_schedules,
+            )
+            if schedule_ratings:
+                for idx, entity in enumerate(equipment):
+                    if (
+                        entity.equipment_type == "panelboard"
+                        and entity.name in schedule_ratings
+                        and (entity.rated_voltage_v is None or entity.system is None)
+                    ):
+                        sched_v, sched_sys = schedule_ratings[entity.name]
+                        updated = replace(
+                            entity,
+                            rated_voltage_v=entity.rated_voltage_v if entity.rated_voltage_v is not None else sched_v,
+                            system=entity.system if entity.system is not None else sched_sys,
+                        )
+                        equipment[idx] = updated
+                        recognized_panels[entity.name] = updated
         schedule_review_diagnostics: dict[str, list[dict]] = {}
         schedule_review_evidence: dict[tuple[str, int], list[dict]] = {}
         schedule_failures: dict[str, str] = {}

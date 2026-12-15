@@ -2204,7 +2204,10 @@ _SINGLE_SIDED_ELECTRICAL_HEADER_RE = re.compile(
 _SCHEDULE_CIRCUIT_RANGE_RE = re.compile(r"^\s*(?P<start>\d+)\s*[-–—]\s*(?P<end>\d+)\s*$")
 _SCHEDULE_CIRCUIT_LIST_RE = re.compile(r"^\s*\d+(?:\s*,\s*\d+)+\s*$")
 _POLES_RE = re.compile(r"\b(?P<poles>[1234])\s*P\b", re.IGNORECASE)
-_PHASE_RE = re.compile(r"\b(?P<phase>[123])\s*PH\b", re.IGNORECASE)
+_PHASE_RE = re.compile(
+    r"\b(?P<phase>[123])(?:\s*(?:PH(?:ASE)?|[\u00d8\u03a6])\b|(?:P|0)(?=\s*[,/]?\s*[234]\s*W(?:IRE)?\b))",
+    re.IGNORECASE,
+)
 _VOLTAGE_RE = re.compile(
     r"\b(?P<v1>\d+(?:\.\d+)?)Y?(?:\s*/\s*(?P<v2>\d+(?:\.\d+)?))?\s*V\b",
     re.IGNORECASE,
@@ -2215,11 +2218,16 @@ _INLINE_STATUS_PREFIX_RE = re.compile(
 )
 _EQUIPMENT_RATING_TOKEN_RE = re.compile(
     r"(?:"
-    r"(?:\d+(?:\.\d+)?\s*:\s*)?\d+(?:\.\d+)?Y?(?:\s*/\s*\d+(?:\.\d+)?)?\s*V(?:AC)?"
-    r"|\d+(?:\.\d+)?\s*(?:AMPS?|A|KVA|KW|KVAR|KAIC|KA)"
-    r"|[123]\s*PH(?:ASE)?"
-    r"|[234]\s*W(?:IRE)?"
-    r"|(?:AFC|KAIC|AIC)\s*:\s*\d+(?:\.\d+)?\s*KA"
+    r"(?:\d+(?:\.\d+)?\s*[:\-\u2013\u2014]\s*)?\d+(?:\.\d+)?Y?(?:\s*/\s*\d+(?:\.\d+)?)?\s*V(?:AC)?\b"
+    r"|\b(?:4160|480|48OV|240|208)\b(?=\s*[,/]\s*[123](?:\s*(?:PH(?:ASE)?|[\u00d8\u03a6])\b|(?:P|0)\s*[,/]?\s*[234]\s*W))"
+    r"|\d{1,3}(?:,\d{3})+\s*(?:AIC|KAIC|AMPS?|A)\b"
+    r"|\d+(?:\.\d+)?\s*(?:AMPS?|A)(?:\s+(?:BUS|MCB|MLO|MAIN|AF|AT))?\b"
+    r"|\d+(?:\.\d+)?\s*(?:KVA|VA|KW|KVAR|KAIC|AIC|KA)\b"
+    r"|\b[123]\s*(?:PH(?:ASE)?|[\u00d8\u03a6])\b"
+    r"|\b[123](?:P|0)(?=\s*[,/]?\s*(?:[234]\s*W(?:IRE)?\b|\d+(?:\.\d+)?\s*(?:KAIC|AIC|KA)\b))"
+    r"|\b[234]\s*W(?:IRE)?\b"
+    r"|\bNEMA\s*-?\s*(?:1|2|3|3R|3S|4|4X|12|13)\b"
+    r"|(?:AFC|KAIC|AIC)\s*:\s*\d+(?:\.\d+)?\s*KA\b"
     r")",
     re.IGNORECASE,
 )

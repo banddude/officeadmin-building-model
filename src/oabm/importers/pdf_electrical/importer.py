@@ -8333,6 +8333,41 @@ def _nearest_section_heading(
     return nearest[3]
 
 
+def _has_rejected_column_heading_above(
+    rows: Sequence[_LegendRow],
+    texts: Sequence[PdfTextObservation],
+    vectors: Sequence[PdfVectorPathObservation],
+    *,
+    endpoints: _VectorEndpointGrid | None = None,
+) -> bool:
+    """Return True when a rejected section heading (e.g. PLAN NOTES, KEYNOTES)
+    sits directly above a headingless dense group in the same column, even if
+    tightly spaced above the top row or separated by intermediate note lines."""
+    if not rows:
+        return False
+    page = rows[0].cluster.page
+    min_x, _min_y, max_x, max_y = _legend_group_bounds(rows)
+    row_label_ids = {
+        element_id
+        for row in rows
+        for element_id in (row.label_source_element_ids or (row.label.element_id,))
+    }
+    for observation in texts:
+        if observation.page != page or observation.element_id in row_label_ids:
+            continue
+        if not _looks_like_section_heading(observation):
+            continue
+        if not _heading_has_rejected_legend_context(observation):
+            continue
+        dy = observation.y_pt - max_y
+        if dy <= 2.0 or dy > _LEGEND_TITLE_REGION_RADIUS_PT:
+            continue
+        if not (min_x - 40.0 <= observation.x_pt <= max_x + 40.0):
+            continue
+        return True
+    return False
+
+
 def _dense_legend_group_is_valid(
     rows: Sequence[_LegendRow],
     texts: Sequence[PdfTextObservation],
@@ -10030,6 +10065,13 @@ def _detect_legend_regions(
         if (
             nearest_heading is not None
             and _heading_has_rejected_legend_context(nearest_heading)
+        ):
+            continue
+        if _has_rejected_column_heading_above(
+            group,
+            texts,
+            vectors,
+            endpoints=endpoints,
         ):
             continue
         groups_by_page.setdefault(group[0].cluster.page, []).append(group)

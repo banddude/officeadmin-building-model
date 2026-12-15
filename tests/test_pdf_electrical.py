@@ -2479,6 +2479,48 @@ def test_dense_cluster_under_rejected_section_heading_yields_no_legend_devices(
     assert model.attributes["pdf_electrical"]["legend_recognition"]["regions"] == []
 
 
+def test_dense_cluster_under_rejected_section_heading_with_intervening_note_line_yields_no_legend_devices() -> None:
+    extracted = extract_pdf(
+        DENSE_LEGEND_BLOCK_FIXTURE,
+        source_id="fixture:rejected-dense-context:plan-notes-intervening-line",
+    )
+    row_labels = [
+        observation
+        for observation in extracted.texts
+        if observation.text in {"GFCI", "JBOX", "LIGHT"}
+    ]
+    top_y = max(observation.y_pt for observation in row_labels)
+    left_x = min(observation.x_pt for observation in row_labels) - 48.0
+    intervening_body_line = PdfTextObservation(
+        element_id="p1:text:test-intervening-body-line",
+        page=1,
+        text="VERIFY FIELD CLEARANCE.",
+        x_pt=left_x + 12.0,
+        y_pt=top_y + 24.0,
+        font_size_pt=8.0,
+    )
+    section_heading = PdfTextObservation(
+        element_id="p1:text:test-plan-notes-heading",
+        page=1,
+        text="PLAN NOTES:",
+        x_pt=left_x,
+        y_pt=top_y + 84.0,
+        font_size_pt=16.0,
+    )
+    edited = PdfElectricalDocument(
+        source_id=extracted.source_id,
+        page_count=extracted.page_count,
+        texts=(*extracted.texts, intervening_body_line, section_heading),
+        symbols=extracted.symbols,
+        vectors=extracted.vectors,
+    )
+
+    model = ElectricalPdfImporter().import_document(edited)
+
+    assert _legend_shape_matched_devices(model) == []
+    assert model.attributes["pdf_electrical"]["legend_recognition"]["regions"] == []
+
+
 def test_dense_table_legend_block_is_detected_without_a_heading() -> None:
     assert not DENSE_LEGEND_BLOCK_FIXTURE.with_suffix(".expected.json").exists()
 

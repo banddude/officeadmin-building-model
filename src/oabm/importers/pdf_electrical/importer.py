@@ -422,6 +422,12 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.96,
     ),
     SymbolRule(
+        r"\bCOMBINATION\s+MOTOR\s+STARTER\s*/\s*DISCONNECT\b",
+        "equipment",
+        "motor_starter",
+        0.98,
+    ),
+    SymbolRule(
         r"\b(?:(?:MOTOR|EQUIPMENT|MAGNETIC)\s+|COMBINATION(?:\s+BREAKER\s*/\s*|\s+))STARTERS?\b",
         "equipment",
         "motor_starter",
@@ -529,6 +535,12 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         1.0,
     ),
     SymbolRule(
+        r"\bSECURITY\s+ALARM\s+(?:(?:(?:PASSIVE\s+INFRARED|DUAL\s+TECHNOLOGY|ULTRASONIC)\s+)?MOTION\s+SENSORS?|DOOR\s+CONTACTS?|PANIC\s+BUTTONS?|KEY\s*PADS?|GLASS\s+BREAK(?:\s+(?:INDICATORS?|SENSORS?|DETECTORS?))?)\b",
+        "device",
+        "access_control_device",
+        0.96,
+    ),
+    SymbolRule(
         r"^(?!.*\bCOMBINATION\b).*\b(?:CABLE\s+T\.?\s*V\.?|CATV|TELEVISION|T\.?V\.?)(?=\s|$|[,.;:/)-]).*\bOUTLETS?\b",
         "device",
         "catv_outlet",
@@ -545,6 +557,24 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "device",
         "special_purpose_outlet",
         0.98,
+    ),
+    SymbolRule(
+        r"^(?!.*\bCOMBINATION\b).*\bMICROPHONE\s+(?:OUTLETS?|JACKS?|RECEPTACLES?)\b",
+        "device",
+        "special_purpose_outlet",
+        0.95,
+    ),
+    SymbolRule(
+        r"\b(?:MULTI[-\s]?OUTLET\s+ASSEMBL(?:Y|IES)|PLUGMOLD)\b",
+        "device",
+        "receptacle",
+        0.95,
+    ),
+    SymbolRule(
+        r"^(?!.*\b(?:PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD|TRANSFORMER|XFMR)\b).*\bTERMINAL\s+CABINETS?\b",
+        "device",
+        "junction_box",
+        0.92,
     ),
     # A bare TELEPHONE legend row is the telephone outlet; the telephone
     # junction-box rule above keeps precedence for junction boxes. Longer
@@ -622,7 +652,18 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "occupancy_sensor",
         0.96,
     ),
-    SymbolRule(r"\b(?:DISCONNECT|DISC)\b", "device", "disconnect", 0.92),
+    SymbolRule(
+        r"^(?!.*\b(?:PANEL|PANELBOARDS?|PNL|SWITCHBOARD|SWBD)\b).*\b(?:EMERGENCY\s+POWER\s+OFF|EPO)\s+(?:STATION|SWITCH|BUTTON|PUSHBUTTON)S?\b",
+        "device",
+        "disconnect",
+        0.96,
+    ),
+    SymbolRule(
+        r"^(?!.*\bCOMBINATION\s+MOTOR\s+STARTER\s*/\s*DISCONNECT\b).*\b(?:DISCONNECT|DISC)\b",
+        "device",
+        "disconnect",
+        0.92,
+    ),
     SymbolRule(r"(?:\bSWITCH\b|(?<![A-Z0-9-])SW(?![A-Z0-9-]))", "device", "switch", 0.75),
     # Dimmer racks, panels, and motion-sensing controls are not plain switch legend rows.
     SymbolRule(

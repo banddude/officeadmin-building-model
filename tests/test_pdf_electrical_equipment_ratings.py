@@ -72,3 +72,40 @@ def test_distant_or_prose_lines_are_not_attached_as_equipment_ratings() -> None:
     model = import_document(doc)
     assert len(model.electrical_equipment) == 1
     assert model.electrical_equipment[0].rated_voltage_v is None
+
+
+def test_stacked_equipment_rating_lines_handle_bus_shx_phase_aic_nema_and_stepdown() -> None:
+    doc = _doc(
+        PdfTextObservation(element_id="t1", page=1, text="DISTRIBUTION BOARD 'DB1'", x_pt=100.0, y_pt=300.0),
+        PdfTextObservation(element_id="t2", page=1, text="600A BUS, 480/277V, 30, 4W", x_pt=100.0, y_pt=287.0),
+        PdfTextObservation(element_id="t3", page=1, text="42,000 AIC, NEMA 3R", x_pt=100.0, y_pt=275.0),
+        PdfTextObservation(element_id="t4", page=1, text="XFMR 'T1'", x_pt=280.0, y_pt=300.0),
+        PdfTextObservation(element_id="t5", page=1, text="300KVA", x_pt=280.0, y_pt=288.0),
+        PdfTextObservation(element_id="t6", page=1, text="4160, 30, 3W", x_pt=280.0, y_pt=276.0),
+        PdfTextObservation(element_id="t7", page=1, text="480/277V, 30, 4W", x_pt=280.0, y_pt=263.0),
+        PdfTextObservation(element_id="t8", page=1, text="NEMA 3R", x_pt=280.0, y_pt=251.0),
+        PdfTextObservation(element_id="t9", page=1, text="XFMR 'T2'", x_pt=440.0, y_pt=300.0),
+        PdfTextObservation(element_id="t10", page=1, text="750VA", x_pt=440.0, y_pt=288.0),
+        PdfTextObservation(element_id="t11", page=1, text="277-120V", x_pt=440.0, y_pt=276.0),
+        PdfTextObservation(element_id="t12", page=1, text="NEMA 3R", x_pt=440.0, y_pt=264.0),
+        PdfTextObservation(element_id="t13", page=1, text="PANEL 'P2'", x_pt=600.0, y_pt=300.0),
+        PdfTextObservation(element_id="t14", page=1, text="100A MCB, 208/120V, 3P, 4W", x_pt=600.0, y_pt=288.0),
+    )
+    model = import_document(doc)
+    by_name = {eq.name: eq for eq in model.electrical_equipment}
+
+    assert set(by_name) == {"DB1", "T1", "T2", "P2"}
+    assert by_name["DB1"].rated_voltage_v == 480.0
+    assert by_name["DB1"].system == "480/277V-3ph"
+    assert "t3" in by_name["DB1"].attributes["pdf_electrical"]["source_element_ids"]
+
+    assert by_name["T1"].rated_voltage_v == 480.0
+    assert by_name["T1"].system == "480/277V-3ph"
+    assert "t8" in by_name["T1"].attributes["pdf_electrical"]["source_element_ids"]
+
+    assert by_name["T2"].rated_voltage_v == 120.0
+    assert by_name["T2"].system == "120V"
+    assert "t12" in by_name["T2"].attributes["pdf_electrical"]["source_element_ids"]
+
+    assert by_name["P2"].rated_voltage_v == 208.0
+    assert by_name["P2"].system == "208/120V-3ph"

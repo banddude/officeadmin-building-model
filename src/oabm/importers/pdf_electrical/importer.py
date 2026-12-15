@@ -2673,7 +2673,20 @@ def _is_explicit_circuit_annotation(
     circuit_tokens = [item.strip() for item in match.group("circuits").split(",")]
     if any(len(tok) > 3 or (len(tok) > 1 and tok.startswith("0")) for tok in circuit_tokens):
         return False
+    if len(panel_tag) == 1 and any(len(tok) == 3 for tok in circuit_tokens):
+        # Single-letter discipline prefixes with 3-digit numbers (e.g. ``E-510``,
+        # ``E-121.``, ``E-120-A``, ``A-521``) are drawing sheet numbers, never
+        # panelboard circuit numbers (standard panelboards top out at 84 poles).
+        return False
+    if re.search(r"[A-Z0-9]+-(?:[A-Z0-9()]+-){2,}[A-Z0-9()]*[A-Z]", cleaned, re.IGNORECASE):
+        # Multi-hyphen equipment/catalog model strings with alphabetic segments
+        # (e.g. ``CAT9-208-44K-7120-B-XYZ-(STD)-``) are not circuit tags.
+        return False
     prefix_before_match = text[: match.start()]
+    if re.search(r"(?:^|\s)\d{1,2}\s*/\s*$", prefix_before_match):
+        # Detail/sheet cross-references (e.g. ``3/A-521``, ``2/E-501``) are
+        # never circuit tags even when the sheet prefix matches a panel name.
+        return False
     if re.search(
         r"\b(?:SHEETS?|SHT\.?|DWGS?|DRAWINGS?|DETAILS?|DET\.?)\s*(?:\d+\s*/\s*)?$",
         prefix_before_match,

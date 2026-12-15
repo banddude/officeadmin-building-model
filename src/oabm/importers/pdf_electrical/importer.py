@@ -4688,7 +4688,7 @@ def _legend_only_pages(
     return result
 
 
-_NON_PLAN_CIRCUIT_SHEET_TITLE_RE = re.compile(
+_SINGLE_LINE_CIRCUIT_SHEET_TITLE_RE = re.compile(
     r"^\s*(?:(?:EXISTING|NEW|ELECTRICAL|POWER|MAIN|NORMAL|EMERGENCY|DEMOLITION|DEMO)\s+)*"
     r"(?:"
     r"(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE|RISER)\s+(?:DIAGRAM|SCHEMATIC|DRAWING)"
@@ -4696,8 +4696,17 @@ _NON_PLAN_CIRCUIT_SHEET_TITLE_RE = re.compile(
     r"(?:\s*[-\u2013]\s*(?:NEW|EXISTING|DEMO|DEMOLITION|CONT(?:INUED|\.)?))?"
     r"|(?:SINGLE[\s-]+LINE|ONE[\s-]+LINE)"
     r"(?:\s*(?:&|AND)\s*(?:CALCULATIONS?|LOAD\s+CALCULATIONS?|SCHEDULES?|PANEL(?:BOARD)?\s+SCHEDULES?))+"
-    r"|PANEL(?:BOARD)?\s+SCHEDULES?(?:\s*(?:&|AND)\s*(?:DETAILS?|NOTES?|LOAD\s+CALCULATIONS?))*"
     r")(?:\s*\d+)?\s*$",
+    re.IGNORECASE,
+)
+_PANEL_SCHEDULE_CIRCUIT_SHEET_TITLE_RE = re.compile(
+    r"^\s*(?:(?:EXISTING|NEW|ELECTRICAL|POWER|MAIN|NORMAL|EMERGENCY|DEMOLITION|DEMO)\s+)*"
+    r"PANEL(?:BOARD)?\s+SCHEDULES?(?:\s*(?:&|AND)\s*(?:DETAILS?|NOTES?|LOAD\s+CALCULATIONS?))*"
+    r"(?:\s*\d+)?\s*$",
+    re.IGNORECASE,
+)
+_NON_PLAN_CIRCUIT_SHEET_TITLE_RE = re.compile(
+    rf"(?:{_SINGLE_LINE_CIRCUIT_SHEET_TITLE_RE.pattern})|(?:{_PANEL_SCHEDULE_CIRCUIT_SHEET_TITLE_RE.pattern})",
     re.IGNORECASE,
 )
 
@@ -4707,20 +4716,22 @@ def _non_plan_circuit_excluded_pages(
     pages: Iterable[int],
     device_pages: set[int],
 ) -> set[int]:
-    candidate_pages = set(pages) - device_pages
-    if not candidate_pages:
+    selected = set(pages)
+    if not selected:
         return set()
     by_page: dict[int, list[PdfTextObservation]] = {}
     for obs in texts:
-        if obs.page in candidate_pages:
+        if obs.page in selected:
             by_page.setdefault(obs.page, []).append(obs)
     result: set[int] = set()
     for page, page_texts in by_page.items():
         lines = _stacked_title_candidates(page_texts)
-        if any(
-            _NON_PLAN_CIRCUIT_SHEET_TITLE_RE.fullmatch(line) for line in lines
-        ) and not any(
-            _PLAN_OR_DIAGRAM_SHEET_TITLE_RE.fullmatch(line) for line in lines
+        if any(_PLAN_OR_DIAGRAM_SHEET_TITLE_RE.fullmatch(line) for line in lines):
+            continue
+        if any(_SINGLE_LINE_CIRCUIT_SHEET_TITLE_RE.fullmatch(line) for line in lines):
+            result.add(page)
+        elif page not in device_pages and any(
+            _PANEL_SCHEDULE_CIRCUIT_SHEET_TITLE_RE.fullmatch(line) for line in lines
         ):
             result.add(page)
     return result

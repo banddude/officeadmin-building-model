@@ -200,3 +200,53 @@ def test_combined_power_plan_and_reference_single_line_keeps_homerun_extraction(
     model = import_document(doc)
     unresolved_circuits = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
     assert len(unresolved_circuits) == 1
+
+
+def test_single_line_diagram_with_incidental_device_still_skips_homerun_extraction() -> None:
+    doc = PdfElectricalDocument(
+        source_id="single-line-incidental-device",
+        page_count=1,
+        texts=(
+            PdfTextObservation(
+                element_id="p1_title_a",
+                page=1,
+                text="ELECTRICAL SINGLE LINE",
+                x_pt=400.0,
+                y_pt=760.0,
+                font_size_pt=14.0,
+            ),
+            PdfTextObservation(
+                element_id="p1_title_b",
+                page=1,
+                text="DIAGRAM - DEMO",
+                x_pt=400.0,
+                y_pt=740.0,
+                font_size_pt=14.0,
+            ),
+            PdfTextObservation(
+                element_id="p1_dev",
+                page=1,
+                text="DUPLEX RECEPTACLE",
+                x_pt=200.0,
+                y_pt=500.0,
+                font_size_pt=8.0,
+            ),
+            PdfTextObservation(
+                element_id="p1_tag",
+                page=1,
+                text="ELP-6",
+                x_pt=120.0,
+                y_pt=640.0,
+                font_size_pt=8.0,
+            ),
+        ),
+        vectors=(
+            _triangle_arrow("p1_arr", 1, 108.0, 640.0),
+            _stem("p1_stem", 1, 108.0, 640.0, 80.0, 640.0),
+        ),
+    )
+    model = import_document(doc)
+    from oabm.importers.pdf_electrical.importer import _non_plan_circuit_excluded_pages
+    assert _non_plan_circuit_excluded_pages(doc.texts, {1}, device_pages={1}) == {1}
+    unresolved_circuits = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    assert unresolved_circuits == []

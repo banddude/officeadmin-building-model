@@ -2705,9 +2705,11 @@ def _is_explicit_circuit_annotation(
 
 
 _FIXTURE_TYPE_CODE_RE = re.compile(r"^([A-Z]{1,4})\s*-\s*(\d{1,3})$", re.IGNORECASE)
+_FIXTURE_INLINE_ROW_RE = re.compile(r"^([A-Z]{1,4})\s*-\s*(\d{1,3})\s+(.+)$", re.IGNORECASE)
 _FIXTURE_LEGEND_DESC_RE = re.compile(
     r"\b(?:LIGHT\s+FIXTURE|LED\s+FIXTURE|FIXTURE|LUMINAIRE|DOWNLIGHT|TROFFER|"
-    r"SCONCE|PENDANT|WALL\s+WASHER|EXIT\s+SIGN|STRIP\s+LIGHT)\b",
+    r"SCONCE|PENDANT|WALL\s+WASHER|EXIT\s+SIGN|STRIP\s+LIGHT|CEILING\s+LIGHT|"
+    r"SURFACE\s+MOUNT(?:ED)?)\b",
     re.IGNORECASE,
 )
 
@@ -2739,6 +2741,12 @@ def _legend_fixture_type_tag_text_ids(
             continue
         for obs in page_texts:
             cleaned = " ".join(obs.text.split())
+            inline_match = _FIXTURE_INLINE_ROW_RE.fullmatch(cleaned)
+            if inline_match is not None and _FIXTURE_LEGEND_DESC_RE.search(inline_match.group(3)):
+                inline_prefix = _normalize_tag(inline_match.group(1))
+                if inline_prefix not in panel_set:
+                    fixture_codes.add(f"{inline_prefix}-{int(inline_match.group(2))}")
+                continue
             match = _FIXTURE_TYPE_CODE_RE.fullmatch(cleaned)
             if match is None:
                 continue
@@ -17794,6 +17802,12 @@ class ElectricalPdfImporter:
                 # This text IS that device's identity label. Reading it as the
                 # device's own circuit assignment is self-referential and
                 # states no circuit; #72 forbids inventing one.
+                continue
+            if reason_code == "panel_id_not_recognized" and not nearby_devices:
+                # A standalone text with no homerun arrow, no recognized panelboard,
+                # and no nearby recognized electrical device (e.g. architectural finish
+                # tags like ``PT-1`` / ``WD-1`` or unscheduled fixture type codes like
+                # ``LF-9``) carries no electrical circuit evidence.
                 continue
             if reason_code is not None or panel_tag is None or len(nearby_devices) != 1:
                 unresolved_circuits.append(

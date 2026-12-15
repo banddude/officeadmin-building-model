@@ -459,3 +459,46 @@ def test_arrowhead_inside_small_closed_box_ids_filters_boxed_glyph_and_keeps_ext
     assert "p1:boxed_v" in enclosed
     assert "p1:external_pointing_in" not in enclosed
     assert "p1:iso_open_arrow" not in enclosed
+
+
+def test_direct_tag_skips_unanchored_unknown_panel_and_inline_fixture_schedule() -> None:
+    from oabm.importers.pdf_electrical.importer import (
+        PdfElectricalDocument,
+        PdfTextObservation,
+        import_document,
+    )
+
+    doc = PdfElectricalDocument(
+        source_id="direct-tag-unanchored-and-inline-fixture",
+        page_count=2,
+        texts=(
+            # Page 1: recognized panel LP and one device near unknown panel ZZ-3 + luminaire FX-9
+            PdfTextObservation("p1_panel", 1, "PANEL LP", 100.0, 700.0, font_size_pt=10.0),
+            PdfTextObservation("p1_dev", 1, "DUPLEX RECEPTACLE REC-1", 300.0, 500.0, font_size_pt=8.0),
+            # Floating architectural finish tag far from any device, unknown panel -> skipped
+            PdfTextObservation("p1_finish", 1, "PT-1", 600.0, 200.0, font_size_pt=8.0),
+            # Floating recognized-panel tag far from any device -> STILL fails closed
+            PdfTextObservation("p1_lp_orphan", 1, "LP-5", 650.0, 250.0, font_size_pt=8.0),
+            # Unknown-panel tag right beside a recognized device -> STILL fails closed
+            PdfTextObservation("p1_unknown_near_dev", 1, "ZZ-3", 310.0, 505.0, font_size_pt=8.0),
+            # Fixture type tag right beside the same device, defined inline on page 2 -> skipped
+            PdfTextObservation("p1_fixture_near_dev", 1, "FX-9", 295.0, 505.0, font_size_pt=8.0),
+            # Page 2: single-line luminaire table entry
+            PdfTextObservation(
+                "p2_sched",
+                2,
+                "FX-9 CORRIDOR PENDANT LUMINAIRE 3500K QTY 3",
+                120.0,
+                600.0,
+                font_size_pt=8.0,
+            ),
+        ),
+        vectors=(),
+    )
+    model = import_document(doc)
+    unresolved = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    by_text = {row.get("source_text"): row.get("reason_code") for row in unresolved}
+    assert "PT-1" not in by_text
+    assert "FX-9" not in by_text
+    assert by_text.get("LP-5") == "arrow_not_associated_to_device"
+    assert by_text.get("ZZ-3") == "panel_id_not_recognized"

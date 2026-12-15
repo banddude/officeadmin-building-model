@@ -228,3 +228,79 @@ def test_fixture_description_words_require_confirmed_lighting_legend(tmp_path,mo
     else:
         model=ElectricalPdfImporter().import_pdf(path)
         assert {device.name for device in _fixtures(model)}==expected
+
+
+def test_schedule_category_containment_binds_unique_subset_and_superset_and_fails_closed_on_ambiguity() -> None:
+    """Unique token subset/superset binds to one legend category; ambiguous containment fails closed."""
+    from dataclasses import dataclass
+    from oabm.importers.pdf_electrical.lighting_categories import bind_schedule_categories
+
+    @dataclass
+    class _StubLabel:
+        element_id: str
+        text: str
+
+    @dataclass
+    class _StubProto:
+        geometry_key: str
+        source_element_ids: tuple[str, ...]
+
+    @dataclass
+    class _StubHeading:
+        element_id: str
+
+    @dataclass
+    class _StubEntry:
+        page: int
+        tag: str
+        prototype: _StubProto
+        label: _StubLabel
+        heading: _StubHeading
+        confidence: float = 0.95
+
+    @dataclass
+    class _StubRow:
+        page: int
+        source_element_ids: tuple[str, ...]
+        fields: dict[str, str]
+
+    heading = _StubHeading("p1:h1")
+    categories = {
+        1: (
+            _StubEntry(1, "cat:wall_sconce", _StubProto("g_sconce", ("v1",)), _StubLabel("p1:l1", "WALL SCONCE"), heading),
+            _StubEntry(1, "cat:ceiling_pendant", _StubProto("g_pendant", ("v2",)), _StubLabel("p1:l2", "CEILING PENDANT"), heading),
+            _StubEntry(1, "cat:surf_ceil", _StubProto("g_sc", ("v3",)), _StubLabel("p1:l3", "SURFACE MOUNTED CEILING LIGHT"), heading),
+            _StubEntry(1, "cat:surf_dir", _StubProto("g_sd", ("v4",)), _StubLabel("p1:l4", "SURFACE MOUNTED DIRECTIONAL LIGHT"), heading),
+        )
+    }
+    schedules = {
+        # Unique superset of WALL SCONCE
+        (1, "FX-1"): _StubRow(2, ("p2:r1",), {"description": "EXTERIOR WALL SCONCE", "mounting": ""}),
+        # Unique subset of WALL SCONCE
+        (1, "FX-2"): _StubRow(2, ("p2:r2",), {"description": "SCONCE", "mounting": ""}),
+        # Unique subset of CEILING PENDANT
+        (1, "FX-3"): _StubRow(2, ("p2:r3",), {"description": "PENDANT", "mounting": ""}),
+        # Ambiguous superset (contains both SURFACE MOUNTED CEILING and SURFACE MOUNTED DIRECTIONAL) -> fails closed
+        (1, "FX-4"): _StubRow(2, ("p2:r4",), {"description": "CEILING SURFACE MOUNT DIRECTIONAL", "mounting": ""}),
+        # Ambiguous subset (SURFACE MOUNTED appears in two legend rows) -> fails closed
+        (1, "FX-5"): _StubRow(2, ("p2:r5",), {"description": "SURFACE MOUNTED", "mounting": ""}),
+        # Partial overlap with two categories, neither subset nor superset -> fails closed
+        (1, "FX-6"): _StubRow(2, ("p2:r6",), {"description": "SCONCE DIRECTIONAL", "mounting": ""}),
+    }
+    entries, bindings, problems = bind_schedule_categories(
+        schedules=schedules,
+        category_entries=categories,
+        tagged_entries={},
+    )
+    assert bindings[(1, "FX-1")]["legend_source_text"] == "WALL SCONCE"
+    assert bindings[(1, "FX-1")]["method"] == "source-description-token-containment"
+    assert bindings[(1, "FX-2")]["legend_source_text"] == "WALL SCONCE"
+    assert bindings[(1, "FX-3")]["legend_source_text"] == "CEILING PENDANT"
+    assert (1, "FX-4") not in bindings
+    assert (1, "FX-5") not in bindings
+    assert (1, "FX-6") not in bindings
+    by_tag = {row["fixture_tag"]: row["reason_code"] for row in problems}
+    assert by_tag["FX-4"] == "lighting_schedule_category_ambiguous"
+    assert by_tag["FX-5"] == "lighting_schedule_category_ambiguous"
+    assert by_tag["FX-6"] == "lighting_schedule_category_not_defined"
+    assert {e.tag for e in entries[1]} == {"FX-1", "FX-2", "FX-3"}

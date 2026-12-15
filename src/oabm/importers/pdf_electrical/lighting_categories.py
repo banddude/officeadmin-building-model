@@ -105,7 +105,24 @@ def bind_schedule_categories(*, schedules: Mapping[tuple[int, str], Any], catego
             continue
         description = " ".join(row.fields.get(key, "") for key in ("description", "mounting"))
         tokens = category_tokens(description)
+        token_set = set(tokens)
         matches = [entry for entry in categories if tokens and category_tokens(entry.label.text) == tokens]
+        binding_method = "source-description-token-equivalence"
+        if not matches and token_set:
+            superset_matches = [
+                entry for entry in categories
+                if (cat_set := set(category_tokens(entry.label.text))) and cat_set < token_set
+            ]
+            subset_matches = [
+                entry for entry in categories
+                if (cat_set := set(category_tokens(entry.label.text))) and token_set < cat_set
+            ]
+            if superset_matches and not subset_matches:
+                matches = superset_matches
+                binding_method = "source-description-token-containment"
+            elif subset_matches and not superset_matches:
+                matches = subset_matches
+                binding_method = "source-description-token-containment"
         if len(matches) != 1:
             problems.append({"kind": "lighting_schedule_category", "page": page, "fixture_tag": tag,
                 "source_element_id": row.source_element_ids[0], "source_element_ids": list(row.source_element_ids),
@@ -117,7 +134,7 @@ def bind_schedule_categories(*, schedules: Mapping[tuple[int, str], Any], catego
             continue
         entry = matches[0]
         result.setdefault(page, []).append(replace(entry, tag=tag))
-        bindings[(page, tag)] = {"method": "source-description-token-equivalence",
+        bindings[(page, tag)] = {"method": binding_method,
             "category_tokens": list(tokens), "schedule_description": description,
             "schedule_page": row.page, "schedule_source_element_ids": list(row.source_element_ids),
             "legend_page": entry.page, "legend_source_element_id": entry.label.element_id,

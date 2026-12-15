@@ -2173,6 +2173,20 @@ _TWO_SIDED_SCHEDULE_ROW_RE = re.compile(
 _TWO_SIDED_HEADER_MAX_DX_PT = 120.0
 _TWO_SIDED_HEADER_MAX_DY_PT = 260.0
 _TWO_SIDED_ROW_MAX_DX_PT = 25.0
+_PANEL_SCHEDULE_BARE_HEADING_RE = re.compile(
+    r"^\s*(?:[<(][NERX][>)]\s*)?"
+    r"(?:(?:BRANCH|DISTRIBUTION|LIGHTING|POWER|EMERGENCY(?:\s+LIGHTING)?)\s+)?"
+    r"(?:PANEL(?:BOARD)?|PNL)\s+"
+    r"['\"\u2018\u2019\u201c\u201d]?(?P<panel>(?:[A-Z][A-Z0-9_.-]*|\d+[A-Z][A-Z0-9_.-]*))['\"\u2018\u2019\u201c\u201d]?\s*$",
+    re.IGNORECASE,
+)
+_PANEL_SCHEDULE_TITLE_RE = re.compile(r"\bPANEL\b.*\bSCHEDULE\b", re.IGNORECASE)
+_PANEL_FIELD_LABEL_RE = re.compile(r"^\s*PANEL(?:BOARD)?\s*:?\s*$", re.IGNORECASE)
+_SPLIT_TWO_SIDED_CKT_HEADER_RE = re.compile(r"^\s*(?:CK\s*T\.?|CIRCUITS?(?:\s+NO\.?)?)\s*$", re.IGNORECASE)
+_SPLIT_TWO_SIDED_BRKR_TOKEN_RE = re.compile(r"\b(?:BRKR\.?|BREAKER|TRIP|POLES?)\b", re.IGNORECASE)
+_SPLIT_TWO_SIDED_LOAD_TOKEN_RE = re.compile(r"\b(?:DESCRIPTION|LOAD|KVA|VA|PHASE)\b", re.IGNORECASE)
+_SPLIT_TWO_SIDED_FOOTER_RE = re.compile(r"\b(?:SUBTOTAL|TOTAL\s+(?:PANEL\s+)?LOAD|CONNECTED\s+LOAD|DEMAND\s+LOAD|ALL\s+PHASES)\b", re.IGNORECASE)
+_STANDARD_BREAKER_TRIP_PREFIX = r"(?:15|20|25|30|35|40|45|50|60|70|80|90|100)" 
 _SINGLE_SIDED_CKT_HEADER_RE = re.compile(
     r"^\s*(?:CKTS?\.?|CIRCUITS?(?:\s*(?:NO\.?|#))?|CKT\s*#)\s*$",
     re.IGNORECASE,
@@ -2820,7 +2834,8 @@ def _panel_schedule_circuits(
     schedules: dict[str, set[int]] = {}
     consumed_ids: set[str] = set()
     confirmed: set[str] = set()
-    headings: list[tuple[PdfTextObservation, str]] = []
+    headings: list[tuple[PdfTextObservation, str, bool]] = []
+    explicit_heading_ids: set[str] = set()
     for heading in texts:
         match = _match_panel_schedule_heading(heading.text)
         if match is None:
@@ -2829,7 +2844,8 @@ def _panel_schedule_circuits(
         if panel_tag not in recognized_panels:
             continue
         consumed_ids.add(heading.element_id)
-        headings.append((heading, panel_tag))
+        explicit_heading_ids.add(heading.element_id)
+        headings.append((heading, panel_tag, True))
         # A visible schedule heading is evidence of a schedule even when no
         # row can be parsed. An empty parsed set must reject circuit claims,
         # not silently behave like an absent schedule.
@@ -2856,7 +2872,40 @@ def _panel_schedule_circuits(
     for t in texts:
         texts_by_page.setdefault(t.page, []).append(t)
 
-    for heading, panel_tag in headings:
+    candidate_heading_ids: set[str] = set(explicit_heading_ids)
+    for page, page_texts in texts_by_page.items():
+        schedule_titles = [
+            item for item in page_texts if _PANEL_SCHEDULE_TITLE_RE.search(item.text) is not None
+        ]
+        for item in page_texts:
+            if item.element_id in candidate_heading_ids:
+                continue
+            bare_match = _PANEL_SCHEDULE_BARE_HEADING_RE.fullmatch(item.text)
+            if bare_match is not None:
+                panel_tag = _normalize_tag(bare_match.group("panel"))
+                if panel_tag in recognized_panels:
+                    candidate_heading_ids.add(item.element_id)
+                    headings.append((item, panel_tag, False))
+                continue
+            if _PANEL_FIELD_LABEL_RE.fullmatch(item.text) is not None and schedule_titles:
+                if not any(
+                    0.0 < title.y_pt - item.y_pt <= 55.0 and abs(title.x_pt - item.x_pt) <= 80.0
+                    for title in schedule_titles
+                ):
+                    continue
+                tag_candidates = [
+                    other for other in page_texts
+                    if other.element_id != item.element_id
+                    and abs(other.y_pt - item.y_pt) <= 6.0
+                    and 0.0 < other.x_pt - item.x_pt <= 220.0
+                    and _normalize_tag(other.text) in recognized_panels
+                ]
+                if tag_candidates:
+                    nearest_tag = min(tag_candidates, key=lambda o: o.x_pt - item.x_pt)
+                    candidate_heading_ids.add(item.element_id)
+                    headings.append((item, _normalize_tag(nearest_tag.text), False))
+
+    for heading, panel_tag, is_explicit_heading in headings:
         page_rects = rectangles_by_page.get(heading.page, ())
         page_texts = texts_by_page.get(heading.page, ())
         page_vlines = vertical_lines_by_page.get(heading.page, ())
@@ -2944,7 +2993,7 @@ def _panel_schedule_circuits(
 
         if not candidate_tables:
             same_page_other_headings = [
-                h for h, _tag in headings if h.page == heading.page and h.element_id != heading.element_id
+                h for h, _tag, _exp in headings if h.page == heading.page and h.element_id != heading.element_id
             ]
             two_sided = _two_sided_panel_schedule_rows(
                 heading,
@@ -2953,11 +3002,32 @@ def _panel_schedule_circuits(
             )
             if two_sided is not None:
                 header_obs, row_circuits = two_sided
+                schedules.setdefault(panel_tag, set())
                 confirmed.add(panel_tag)
+                consumed_ids.add(heading.element_id)
                 consumed_ids.add(header_obs.element_id)
                 for row_obs, circuit in row_circuits:
                     schedules[panel_tag].add(circuit)
                     consumed_ids.add(row_obs.element_id)
+                continue
+            split_two_sided = _split_two_sided_panel_schedule_rows(
+                heading,
+                page_texts,
+                same_page_headings=same_page_other_headings,
+                min_pairs=2 if is_explicit_heading else 3,
+            )
+            if split_two_sided is not None:
+                header_ids, row_circuits, row_ids = split_two_sided
+                schedules.setdefault(panel_tag, set())
+                confirmed.add(panel_tag)
+                consumed_ids.add(heading.element_id)
+                consumed_ids.update(header_ids)
+                consumed_ids.update(row_ids)
+                for row_obs, circuit in row_circuits:
+                    schedules[panel_tag].add(circuit)
+                    consumed_ids.add(row_obs.element_id)
+                continue
+            if not is_explicit_heading:
                 continue
             single_sided = _columnar_single_sided_panel_schedule_rows(
                 heading,
@@ -2966,7 +3036,9 @@ def _panel_schedule_circuits(
             )
             if single_sided is not None:
                 header_ids, row_circuits, row_ids = single_sided
+                schedules.setdefault(panel_tag, set())
                 confirmed.add(panel_tag)
+                consumed_ids.add(heading.element_id)
                 consumed_ids.update(header_ids)
                 consumed_ids.update(row_ids)
                 for row_obs, circuit in row_circuits:
@@ -3044,6 +3116,143 @@ def _two_sided_panel_schedule_rows(
     if pair_count < 2:
         return None
     return header, tuple(parsed)
+
+
+def _match_split_odd_circuit(text: str, expected_odd: int) -> bool:
+    stripped = text.strip()
+    if stripped == str(expected_odd):
+        return True
+    return re.fullmatch(rf"{_STANDARD_BREAKER_TRIP_PREFIX}{expected_odd}", stripped) is not None
+
+
+def _match_split_odd_even_pair(text: str, expected_odd: int, expected_even: int) -> bool:
+    stripped = text.strip()
+    pair = rf"{expected_odd}\s+{expected_even}"
+    if re.fullmatch(pair, stripped) is not None:
+        return True
+    return re.search(rf"(?:\D|\.\d|{_STANDARD_BREAKER_TRIP_PREFIX}){pair}\s*$", stripped) is not None
+
+
+def _split_two_sided_panel_schedule_rows(
+    heading: PdfTextObservation,
+    page_texts: Sequence[PdfTextObservation],
+    *,
+    same_page_headings: Sequence[PdfTextObservation],
+    min_pairs: int = 3,
+) -> tuple[set[str], tuple[tuple[PdfTextObservation, int], ...], set[str]] | None:
+    """Parse a two-sided odd/even panel schedule whose columns are split across cells."""
+    lower_y_bound = float("-inf")
+    for other in same_page_headings:
+        if (
+            abs(other.x_pt - heading.x_pt) <= 220.0
+            and other.y_pt < heading.y_pt - 20.0
+            and other.y_pt > lower_y_bound
+        ):
+            lower_y_bound = other.y_pt
+
+    header_region = [
+        item for item in page_texts
+        if lower_y_bound < item.y_pt < heading.y_pt - 5.0
+        and heading.y_pt - item.y_pt <= _TWO_SIDED_HEADER_MAX_DY_PT
+        and heading.x_pt - 80.0 <= item.x_pt <= heading.x_pt + 850.0
+        and (
+            _SPLIT_TWO_SIDED_CKT_HEADER_RE.fullmatch(item.text) is not None
+            or _SPLIT_TWO_SIDED_BRKR_TOKEN_RE.search(item.text) is not None
+            or _SPLIT_TWO_SIDED_LOAD_TOKEN_RE.search(item.text) is not None
+        )
+    ]
+    if not header_region:
+        return None
+
+    best_header: tuple[float, set[str], float, float] | None = None
+    for seed in sorted(header_region, key=lambda item: -item.y_pt):
+        band = [item for item in header_region if abs(item.y_pt - seed.y_pt) <= 16.0]
+        ckt_items = [
+            item for item in band if _SPLIT_TWO_SIDED_CKT_HEADER_RE.fullmatch(item.text) is not None
+        ]
+        brkr_hits = sum(len(_SPLIT_TWO_SIDED_BRKR_TOKEN_RE.findall(item.text)) for item in band)
+        load_hits = sum(len(_SPLIT_TWO_SIDED_LOAD_TOKEN_RE.findall(item.text)) for item in band)
+        has_dual_ckt = (
+            len(ckt_items) >= 2
+            and (max(i.x_pt for i in ckt_items) - min(i.x_pt for i in ckt_items)) >= 150.0
+            and (brkr_hits >= 1 or load_hits >= 1)
+        )
+        has_symmetric_elec = brkr_hits >= 2 and load_hits >= 2
+        if not (has_dual_ckt or has_symmetric_elec):
+            continue
+        band_y = min(item.y_pt for item in band)
+        band_ids = {item.element_id for item in band}
+        x_min = min(heading.x_pt, min(item.x_pt for item in band)) - 60.0
+        x_max = max(max(item.x_pt for item in band) + 260.0, heading.x_pt + 800.0)
+        best_header = (band_y, band_ids, x_min, x_max)
+        break
+
+    if best_header is None:
+        return None
+
+    header_y, header_ids, x_min, x_max = best_header
+    body_texts = [
+        item for item in page_texts
+        if lower_y_bound < item.y_pt < header_y - 4.0 and x_min <= item.x_pt <= x_max
+    ]
+    footer_ys = [
+        item.y_pt for item in body_texts if _SPLIT_TWO_SIDED_FOOTER_RE.search(item.text) is not None
+    ]
+    if footer_ys:
+        footer_cut = max((fy for fy in footer_ys if fy < header_y - 30.0), default=lower_y_bound)
+        body_texts = [item for item in body_texts if item.y_pt > footer_cut]
+
+    body_texts.sort(key=lambda item: (-item.y_pt, item.x_pt))
+
+    expected_odd = 1
+    expected_even = 2
+    prev_y = header_y
+    parsed: list[tuple[PdfTextObservation, int]] = []
+    consumed_row_ids: set[str] = set()
+    pair_count = 0
+
+    while expected_even <= 84:
+        max_step = 95.0 if pair_count == 0 else 65.0
+        window = [item for item in body_texts if prev_y - max_step <= item.y_pt < prev_y - 5.0]
+        if not window:
+            break
+
+        matched: tuple[float, PdfTextObservation, PdfTextObservation] | None = None
+        for item in window:
+            if _match_split_odd_even_pair(item.text, expected_odd, expected_even):
+                if matched is None or item.y_pt > matched[0]:
+                    matched = (item.y_pt, item, item)
+                continue
+            if _match_split_odd_circuit(item.text, expected_odd):
+                even_partners = [
+                    other for other in window
+                    if other.element_id != item.element_id
+                    and abs(other.y_pt - item.y_pt) <= 12.0
+                    and other.x_pt > item.x_pt + 50.0
+                    and other.text.strip() == str(expected_even)
+                ]
+                if even_partners:
+                    partner = max(even_partners, key=lambda o: o.x_pt)
+                    row_y = min(item.y_pt, partner.y_pt)
+                    if matched is None or row_y > matched[0]:
+                        matched = (row_y, item, partner)
+
+        if matched is None:
+            break
+
+        row_y, odd_obs, even_obs = matched
+        parsed.append((odd_obs, expected_odd))
+        parsed.append((even_obs, expected_even))
+        consumed_row_ids.add(odd_obs.element_id)
+        consumed_row_ids.add(even_obs.element_id)
+        prev_y = row_y
+        pair_count += 1
+        expected_odd += 2
+        expected_even += 2
+
+    if pair_count < min_pairs:
+        return None
+    return header_ids, tuple(parsed), consumed_row_ids
 
 
 def _parse_panel_schedule_circuit_numbers(text: str) -> tuple[int, ...] | None:

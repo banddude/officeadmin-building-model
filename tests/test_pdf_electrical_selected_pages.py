@@ -314,3 +314,36 @@ def test_selected_transform_coverage_must_match_selected_original_pages(tmp_path
             selected_pages=selected,
             excluded_page_reasons=reasons,
         )
+
+
+def test_excluded_pages_do_not_emit_unresolved_circuits():
+    from oabm.importers.pdf_electrical import (
+        PdfElectricalDocument,
+        PdfTextObservation,
+        PdfVectorPathObservation, import_document,
+    )
+
+    doc = PdfElectricalDocument(
+        source_id="fixture:excluded-page-circuits",
+        page_count=2,
+        texts=(
+            PdfTextObservation(element_id="p1:t1", page=1, text="PANEL 'LP'", x_pt=100.0, y_pt=500.0),
+            # Page 2 is excluded; its direct circuit tag and homerun arrowhead must not leak into unresolved_circuits.
+            PdfTextObservation(element_id="p2:t1", page=2, text="LP-1", x_pt=200.0, y_pt=400.0),
+        ),
+        vectors=(
+            PdfVectorPathObservation(
+                element_id="p2:v1",
+                page=2,
+                points_pt=((210.0, 400.0), (218.0, 403.0), (218.0, 397.0)),
+                closed=True,
+            ),
+        ),
+    )
+    model = import_document(
+        doc,
+        selected_pages={1},
+        excluded_page_reasons={2: "other"},
+    )
+    unresolved = model.attributes["pdf_electrical"]["unresolved_circuits"]
+    assert [row for row in unresolved if row["page"] == 2] == []

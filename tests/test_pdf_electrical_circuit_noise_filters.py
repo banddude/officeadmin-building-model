@@ -14,6 +14,7 @@ from oabm.importers.pdf_electrical.importer import (
     _legend_fixture_type_tag_text_ids,
     _right_title_block_x_by_page,
     _shx_letter_a_arrowhead_ids,
+    _shx_text_run_arrowhead_ids,
     import_document,
 )
 
@@ -650,3 +651,83 @@ def test_shx_letter_a_arrowhead_ids_rejects_vector_a_glyphs_but_keeps_real_arrow
     vectors = (shx_a, shx_a_bar, shx_a_rot, shx_a_rot_bar, real_arrow, real_stem)
     rejected = _shx_letter_a_arrowhead_ids((shx_a, shx_a_rot, real_arrow), vectors)
     assert rejected == {"p1:shx_a", "p1:shx_a_rot"}
+
+
+def test_shx_text_run_arrowhead_ids_rejects_vector_v_in_text_runs_but_keeps_wired_arrows() -> None:
+    # Horizontal SHX text run containing a 3-point 'V' flanked by two character-height glyphs
+    shx_v = PdfVectorPathObservation(
+        element_id="p1:shx_v",
+        page=1,
+        points_pt=((100.0, 207.0), (102.5, 200.0), (105.0, 207.0)),
+        closed=False,
+    )
+    left_glyph = PdfVectorPathObservation(
+        element_id="p1:left_glyph",
+        page=1,
+        points_pt=((92.0, 200.0), (92.0, 207.0), (96.0, 207.0)),
+        closed=False,
+    )
+    right_glyph = PdfVectorPathObservation(
+        element_id="p1:right_glyph",
+        page=1,
+        points_pt=((107.0, 200.0), (107.0, 207.0)),
+        closed=False,
+    )
+    # Rotated 90-degree vertical SHX text run containing a 'V' flanked vertically by glyphs
+    rot_v = PdfVectorPathObservation(
+        element_id="p1:rot_v",
+        page=1,
+        points_pt=((307.0, 400.0), (300.0, 402.5), (307.0, 405.0)),
+        closed=False,
+    )
+    rot_below = PdfVectorPathObservation(
+        element_id="p1:rot_below",
+        page=1,
+        points_pt=((300.0, 392.0), (307.0, 392.0), (307.0, 396.0)),
+        closed=False,
+    )
+    rot_above = PdfVectorPathObservation(
+        element_id="p1:rot_above",
+        page=1,
+        points_pt=((300.0, 407.0), (307.0, 407.0)),
+        closed=False,
+    )
+    # Real open-V homerun arrowhead next to glyphs, but with a branch wire stem attached to its apex
+    wired_arrow = PdfVectorPathObservation(
+        element_id="p1:wired_arrow",
+        page=1,
+        points_pt=((500.0, 207.0), (502.5, 200.0), (505.0, 207.0)),
+        closed=False,
+    )
+    wired_stem = PdfVectorPathObservation(
+        element_id="p1:wired_stem",
+        page=1,
+        points_pt=((502.5, 200.0), (502.5, 140.0)),
+        closed=False,
+    )
+    wired_left = PdfVectorPathObservation(
+        element_id="p1:wired_left",
+        page=1,
+        points_pt=((492.0, 200.0), (492.0, 207.0)),
+        closed=False,
+    )
+    wired_right = PdfVectorPathObservation(
+        element_id="p1:wired_right",
+        page=1,
+        points_pt=((508.0, 200.0), (508.0, 207.0)),
+        closed=False,
+    )
+    vectors = (
+        shx_v,
+        left_glyph,
+        right_glyph,
+        rot_v,
+        rot_below,
+        rot_above,
+        wired_arrow,
+        wired_stem,
+        wired_left,
+        wired_right,
+    )
+    rejected = _shx_text_run_arrowhead_ids((shx_v, rot_v, wired_arrow), vectors)
+    assert rejected == {"p1:shx_v", "p1:rot_v"}

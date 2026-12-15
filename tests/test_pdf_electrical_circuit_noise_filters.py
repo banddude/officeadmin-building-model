@@ -572,3 +572,35 @@ def test_legacy_circuit_text_link_skips_excluded_pages_and_legend_text() -> None
         and any(prov.method == "pdf-circuit-text-link" for prov in circuit.provenance)
         for circuit in model.circuits
     )
+
+
+def test_is_explicit_circuit_annotation_rejects_discipline_sheets_details_and_catalog_models() -> None:
+    recognized = {"A", "B", "E", "L", "M", "LP1"}
+    for non_circuit in (
+        "E-510",
+        "E-511",
+        "E-121.",
+        "E-120-A",
+        "E-120-B",
+        "E-122",
+        "E-204 SEE GENERAL NOTES.",
+        "3/A-521",
+        "2/E-501",
+        "1/A-10",
+        "CAT9-208-44K-7120-B-XYZ-(STD)-",
+    ):
+        assert not _is_explicit_circuit_annotation(
+            non_circuit, recognized_panels=recognized
+        ), non_circuit
+    for valid in (
+        "E-1",
+        "E-42",
+        "E-84",
+        "A-5",
+        "B-15, 17, 19",
+        "LP1-1-3",
+        "LP1-1-3-5",
+    ):
+        assert _is_explicit_circuit_annotation(
+            valid, recognized_panels=recognized
+        ), valid

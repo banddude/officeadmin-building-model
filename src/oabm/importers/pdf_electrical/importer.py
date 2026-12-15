@@ -3389,6 +3389,96 @@ def _filled_tessellation_arrowhead_ids(
     return embedded_ids
 
 
+def _shx_letter_a_arrowhead_ids(
+    homerun_arrowheads: Sequence[PdfVectorPathObservation],
+    vectors: Sequence[PdfVectorPathObservation],
+) -> set[str]:
+    """Return open non-synthetic arrowhead IDs that are vector-stroked capital 'A' glyphs.
+
+    SHX vector fonts draw an uppercase 'A' as a 3-point open isosceles chevron
+    (left foot -> apex -> right foot) paired with a 2-point crossbar segment
+    whose endpoints sit strictly on the interiors of the two legs parallel to
+    the base. Without filtering, the crossbar seeds a 2-vector branch component
+    and emits hundreds of false-positive unresolved homerun arrows on SHX sheets.
+    """
+    candidates = [
+        ah
+        for ah in homerun_arrowheads
+        if not ah.closed
+        and not ah.metadata.get("synthetic_segmented_arrowhead")
+        and len(ah.points_pt) == 3
+    ]
+    if not candidates:
+        return set()
+    candidate_pages = {ah.page for ah in candidates}
+    cell_size = 30.0
+    segs_by_cell: dict[tuple[int, int, int], list[PdfVectorPathObservation]] = {}
+    for vec in vectors:
+        if vec.page not in candidate_pages or vec.closed or len(vec.points_pt) != 2:
+            continue
+        p0, p1 = vec.points_pt
+        cx = int(math.floor((p0[0] + p1[0]) * 0.5 / cell_size))
+        cy = int(math.floor((p0[1] + p1[1]) * 0.5 / cell_size))
+        segs_by_cell.setdefault((vec.page, cx, cy), []).append(vec)
+
+    letter_a_ids: set[str] = set()
+    for ah in candidates:
+        b1, apex, b2 = ah.points_pt
+        leg1 = math.hypot(b1[0] - apex[0], b1[1] - apex[1])
+        leg2 = math.hypot(b2[0] - apex[0], b2[1] - apex[1])
+        leg = max(leg1, leg2)
+        if leg <= 0.0:
+            continue
+        base_dx = b2[0] - b1[0]
+        base_dy = b2[1] - b1[1]
+        base_len = math.hypot(base_dx, base_dy)
+        if base_len <= 0.0:
+            continue
+        tol = max(0.6, leg * 0.08)
+        cx = int(math.floor(apex[0] / cell_size))
+        cy = int(math.floor(apex[1] / cell_size))
+        matched = False
+        for dx in (-1, 0, 1):
+            if matched:
+                break
+            for dy in (-1, 0, 1):
+                for seg in segs_by_cell.get((ah.page, cx + dx, cy + dy), ()):
+                    if seg.element_id == ah.element_id:
+                        continue
+                    p0, p1 = seg.points_pt
+                    d0_1 = _point_segment_distance_pt(p0, b1, apex)
+                    d0_2 = _point_segment_distance_pt(p0, b2, apex)
+                    d1_1 = _point_segment_distance_pt(p1, b1, apex)
+                    d1_2 = _point_segment_distance_pt(p1, b2, apex)
+                    if not ((d0_1 <= tol and d1_2 <= tol) or (d0_2 <= tol and d1_1 <= tol)):
+                        continue
+                    if min(
+                        math.hypot(p0[0] - apex[0], p0[1] - apex[1]),
+                        math.hypot(p1[0] - apex[0], p1[1] - apex[1]),
+                    ) < leg * 0.15:
+                        continue
+                    if min(
+                        math.hypot(p0[0] - b1[0], p0[1] - b1[1]),
+                        math.hypot(p0[0] - b2[0], p0[1] - b2[1]),
+                        math.hypot(p1[0] - b1[0], p1[1] - b1[1]),
+                        math.hypot(p1[0] - b2[0], p1[1] - b2[1]),
+                    ) < leg * 0.10:
+                        continue
+                    sdx = p1[0] - p0[0]
+                    sdy = p1[1] - p0[1]
+                    slen = math.hypot(sdx, sdy)
+                    if slen <= 0.0:
+                        continue
+                    cos_angle = abs(sdx * base_dx + sdy * base_dy) / (slen * base_len)
+                    if cos_angle >= 0.95:
+                        letter_a_ids.add(ah.element_id)
+                        matched = True
+                        break
+                if matched:
+                    break
+    return letter_a_ids
+
+
 def _arrowhead_inside_small_closed_box_ids(
     homerun_arrowheads: Sequence[PdfVectorPathObservation],
     vectors: Sequence[PdfVectorPathObservation],
@@ -17193,11 +17283,18 @@ class ElectricalPdfImporter:
             homerun_arrowheads,
             vectors,
         )
+        shx_letter_a_arrowhead_ids = _shx_letter_a_arrowhead_ids(
+            homerun_arrowheads,
+            vectors,
+        )
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
             if arrowhead.page in circuit_excluded_pages:
                 continue
-            if arrowhead.element_id in boxed_open_arrowhead_ids:
+            if (
+                arrowhead.element_id in boxed_open_arrowhead_ids
+                or arrowhead.element_id in shx_letter_a_arrowhead_ids
+            ):
                 continue
             if arrowhead.metadata.get("synthetic_segmented_arrowhead") and (
                 arrowhead.element_id in tessellated_fill_arrowhead_ids

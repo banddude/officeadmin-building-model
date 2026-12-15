@@ -13,6 +13,7 @@ from oabm.importers.pdf_electrical.importer import (
     _is_symmetric_isosceles_arrowhead,
     _legend_fixture_type_tag_text_ids,
     _right_title_block_x_by_page,
+    _shx_letter_a_arrowhead_ids,
     import_document,
 )
 
@@ -604,3 +605,48 @@ def test_is_explicit_circuit_annotation_rejects_discipline_sheets_details_and_ca
         assert _is_explicit_circuit_annotation(
             valid, recognized_panels=recognized
         ), valid
+
+
+def test_shx_letter_a_arrowhead_ids_rejects_vector_a_glyphs_but_keeps_real_arrowheads() -> None:
+    # Upright SHX capital 'A': chevron + horizontal crossbar strictly between the legs
+    shx_a = PdfVectorPathObservation(
+        element_id="p1:shx_a",
+        page=1,
+        points_pt=((100.0, 200.0), (105.0, 214.0), (110.0, 200.0)),
+        closed=False,
+    )
+    shx_a_bar = PdfVectorPathObservation(
+        element_id="p1:shx_a_bar",
+        page=1,
+        points_pt=((101.8, 205.0), (108.2, 205.0)),
+        closed=False,
+    )
+    # Rotated 90-degree SHX capital 'A'
+    shx_a_rot = PdfVectorPathObservation(
+        element_id="p1:shx_a_rot",
+        page=1,
+        points_pt=((300.0, 400.0), (314.0, 405.0), (300.0, 410.0)),
+        closed=False,
+    )
+    shx_a_rot_bar = PdfVectorPathObservation(
+        element_id="p1:shx_a_rot_bar",
+        page=1,
+        points_pt=((305.0, 401.8), (305.0, 408.2)),
+        closed=False,
+    )
+    # Genuine open-V homerun arrowhead with a stem touching its apex (must NOT be rejected)
+    real_arrow = PdfVectorPathObservation(
+        element_id="p1:real_arrow",
+        page=1,
+        points_pt=((500.0, 200.0), (506.0, 212.0), (512.0, 200.0)),
+        closed=False,
+    )
+    real_stem = PdfVectorPathObservation(
+        element_id="p1:real_stem",
+        page=1,
+        points_pt=((506.0, 212.0), (506.0, 160.0)),
+        closed=False,
+    )
+    vectors = (shx_a, shx_a_bar, shx_a_rot, shx_a_rot_bar, real_arrow, real_stem)
+    rejected = _shx_letter_a_arrowhead_ids((shx_a, shx_a_rot, real_arrow), vectors)
+    assert rejected == {"p1:shx_a", "p1:shx_a_rot"}

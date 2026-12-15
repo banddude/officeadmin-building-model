@@ -529,3 +529,46 @@ def test_is_explicit_circuit_annotation_rejects_sheet_refs_and_prose_for_recogni
         assert _is_explicit_circuit_annotation(
             valid, recognized_panels=recognized
         ), valid
+
+
+def test_legacy_circuit_text_link_skips_excluded_pages_and_legend_text() -> None:
+    """Legacy `CIRCUIT #N` pass must respect circuit_excluded_pages and circuit_excluded_text_ids."""
+    doc = PdfElectricalDocument(
+        source_id="legacy-circuit-text-excluded-page",
+        page_count=2,
+        texts=(
+            # Page 1: non-plan single-line diagram + legend explaining homerun circuit conventions
+            PdfTextObservation("p1_title", 1, "SINGLE LINE DIAGRAM", 80.0, 760.0, font_size_pt=14.0),
+            PdfTextObservation("p1_legend", 1, "ELECTRICAL LEGEND", 80.0, 650.0, font_size_pt=11.0),
+            PdfTextObservation(
+                "p1_note1",
+                1,
+                "PANEL A, CIRCUIT #1 WITH (1) HOT, (1) NEUTRAL, AND (1) GROUND",
+                100.0,
+                610.0,
+                font_size_pt=8.0,
+            ),
+            PdfTextObservation(
+                "p1_note2",
+                1,
+                "CIRCUIT #3/5 WITH (2) CONDUCTORS AND (1) EQUIPMENT GROUND",
+                100.0,
+                590.0,
+                font_size_pt=8.0,
+            ),
+            # Page 2: actual power plan with a panel, a device, and a real circuit text link
+            PdfTextObservation("p2_title", 2, "POWER PLAN", 80.0, 760.0, font_size_pt=14.0),
+            PdfTextObservation("p2_panel", 2, "PANEL LP", 120.0, 620.0, font_size_pt=10.0),
+            PdfTextObservation("p2_dev", 2, "DUPLEX RECEPTACLE REC-1", 300.0, 500.0, font_size_pt=8.0),
+            PdfTextObservation("p2_link", 2, "PANEL LP CIRCUIT 1 REC-1", 310.0, 485.0, font_size_pt=8.0),
+        ),
+        vectors=(),
+    )
+    model = import_document(doc)
+    unresolved = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    assert not any(row.get("page") == 1 for row in unresolved), unresolved
+    assert any(
+        circuit.circuit_number == "1"
+        and any(prov.method == "pdf-circuit-text-link" for prov in circuit.provenance)
+        for circuit in model.circuits
+    )

@@ -17908,6 +17908,11 @@ class ElectricalPdfImporter:
             )
 
         for observation in texts:
+            if (
+                observation.page in circuit_excluded_pages
+                or observation.element_id in circuit_excluded_text_ids
+            ):
+                continue
             circuit_match = _CIRCUIT_RE.search(observation.text)
             if not circuit_match:
                 continue

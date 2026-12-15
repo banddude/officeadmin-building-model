@@ -43,3 +43,42 @@ def test_floor_mounted_data_and_duplex_box_classifies_as_combination_outlet() ->
         ambiguity_margin=0.08,
     )
     assert classification == ('device', 'combination_outlet', 1.0)
+
+
+def test_commercial_legend_symbol_rules_classify_unambiguous_labels() -> None:
+    cases = [
+        ("COMBINATION MOTOR STARTER/DISCONNECT SWITCH, 3P", ("equipment", "motor_starter", 0.98)),
+        ("MULTI-OUTLET ASSEMBLY, 20A", ("device", "receptacle", 0.95)),
+        ("SURFACE PLUGMOLD STRIP", ("device", "receptacle", 0.95)),
+        ("EMERGENCY POWER OFF STATION", ("device", "disconnect", 0.96)),
+        ("EPO PUSHBUTTON", ("device", "disconnect", 0.96)),
+        ("LOCKABLE TERMINAL CABINET", ("device", "junction_box", 0.92)),
+        ("SECURITY ALARM MOTION SENSOR", ("device", "access_control_device", 0.96)),
+        ("SECURITY ALARM DOOR CONTACT", ("device", "access_control_device", 0.96)),
+        ("SECURITY ALARM PANIC BUTTON", ("device", "access_control_device", 0.96)),
+        ("SECURITY ALARM KEYPAD", ("device", "access_control_device", 0.96)),
+        ("SECURITY ALARM GLASS BREAK SENSOR", ("device", "access_control_device", 0.96)),
+        ("WALL MICROPHONE OUTLET", ("device", "special_purpose_outlet", 0.95)),
+    ]
+    for label, expected in cases:
+        classification, _ranked = _classify_semantic_text(
+            label,
+            DEFAULT_SYMBOL_RULES,
+            ambiguity_margin=0.08,
+        )
+        assert classification == expected, f"{label!r} -> {classification!r}"
+
+
+def test_commercial_legend_symbol_rules_preserve_higher_priority_guards() -> None:
+    for label, expected_type in [
+        ("TERMINAL CABINET PANELBOARD", "panelboard"),
+        ("EPO PANELBOARD", "panelboard"),
+        ("COMBINATION MICROPHONE OUTLET", "combination_outlet"),
+    ]:
+        classification, _ranked = _classify_semantic_text(
+            label,
+            DEFAULT_SYMBOL_RULES,
+            ambiguity_margin=0.08,
+        )
+        assert classification is not None
+        assert classification[1] == expected_type, f"{label!r} -> {classification!r}"

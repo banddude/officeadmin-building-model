@@ -6546,6 +6546,44 @@ def _nested_rectangle_sample(cluster: _VectorCluster) -> bool:
             and all(inside(point, strict=False) for mask in masks for point in mask.points_pt))
 
 
+def _is_disconnected_parallel_open_segments(cluster: _VectorCluster) -> bool:
+    """True when a cluster consists solely of >=2 disconnected roughly-parallel open 2-point segments.
+
+    Conductor wire tick marks / hatch bars along branch runs frequently cluster
+    into parallel open line segments with no shared vertices or closed loops.
+    Point-cloud chamfer distance alone can match such hatch bars against a
+    closed or corner-connected legend prototype (such as a panelboard box).
+    """
+    vectors = cluster.vectors
+    if len(vectors) < 2:
+        return False
+    angles: list[float] = []
+    endpoints: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for vector in vectors:
+        if vector.closed or len(vector.points_pt) != 2 or _vector_contains_bezier(vector):
+            return False
+        p0, p1 = vector.points_pt
+        dx = p1[0] - p0[0]
+        dy = p1[1] - p0[1]
+        if math.hypot(dx, dy) <= 1e-6:
+            return False
+        angles.append(math.atan2(dy, dx) % math.pi)
+        endpoints.append((p0, p1))
+    max_angle_diff = math.radians(18.0)
+    for idx in range(len(angles)):
+        for jdx in range(idx + 1, len(angles)):
+            diff = abs(angles[idx] - angles[jdx])
+            if min(diff, math.pi - diff) > max_angle_diff:
+                return False
+    for idx in range(len(endpoints)):
+        for jdx in range(idx + 1, len(endpoints)):
+            for pt_a in endpoints[idx]:
+                for pt_b in endpoints[jdx]:
+                    if _distance_pt(*pt_a, *pt_b) <= 0.5:
+                        return False
+    return True
+
+
 def _cluster_match_score(
     cluster: _VectorCluster,
     prototype: _VectorCluster,
@@ -6595,6 +6633,11 @@ def _cluster_match_score(
     if (max(prototype_box[2]-prototype_box[0], prototype_box[3]-prototype_box[1])
             > _GLYPH_PATH_MAX_EXTENT_PT and _nested_rectangle_sample(prototype)
             and not _nested_rectangle_sample(cluster)):
+        return 0.0
+    if (
+        _is_disconnected_parallel_open_segments(cluster)
+        != _is_disconnected_parallel_open_segments(prototype)
+    ):
         return 0.0
     if cluster.shape_signature == prototype.shape_signature:
         return 1.0

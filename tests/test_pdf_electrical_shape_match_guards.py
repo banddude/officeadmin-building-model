@@ -88,3 +88,42 @@ def test_framed_numeric_tag_box_up_to_eight_strokes_rejected() -> None:
 
     assert _cluster_match_score(room_box, prototype) == 0.0
     assert _cluster_match_score(untagged, prototype) > 0.5
+
+
+def _make_parallel_tick_cluster(
+    x0: float,
+    y0: float,
+    length: float,
+    spacing: float,
+    count: int,
+    prefix: str,
+) -> _VectorCluster:
+    vectors = tuple(
+        PdfVectorPathObservation(
+            element_id=f'{prefix}:{idx}',
+            page=1,
+            points_pt=((x0 + idx * spacing, y0), (x0 + idx * spacing + 2.0, y0 + length)),
+            closed=False,
+        )
+        for idx in range(count)
+    )
+    xs = [pt[0] for vec in vectors for pt in vec.points_pt]
+    ys = [pt[1] for vec in vectors for pt in vec.points_pt]
+    return _VectorCluster(
+        page=1,
+        bbox_pt=(min(xs), min(ys), max(xs), max(ys)),
+        center_pt=((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0),
+        geometry_key=f'gk:{prefix}:{count}',
+        vectors=vectors,
+        shape_signature=f'sig:{prefix}:{count}',
+    )
+
+
+def test_disconnected_parallel_open_segments_rejected_against_closed_box() -> None:
+    rect_prototype = _make_cluster(0.0, 0.0, 22.0, 7.0, 4, 'box')
+    ticks = _make_parallel_tick_cluster(100.0, 100.0, 9.0, 2.5, 3, 'ticks')
+    matching_ticks = _make_parallel_tick_cluster(200.0, 100.0, 9.0, 2.5, 3, 'ticks2')
+
+    assert _cluster_match_score(ticks, rect_prototype) == 0.0
+    assert _cluster_match_score(rect_prototype, ticks) == 0.0
+    assert _cluster_match_score(ticks, matching_ticks) > 0.8

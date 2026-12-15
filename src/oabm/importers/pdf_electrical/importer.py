@@ -18141,6 +18141,56 @@ class ElectricalPdfImporter:
                     ):
                         unresolved_branch_load_ids.add(entity.id)
 
+        def consume_failed_homerun_annotations(
+            comp_index: int,
+            component: Sequence[PdfVectorPathObservation],
+            *,
+            arrowheads_only: bool = False,
+        ) -> None:
+            if comp_index in parallel_homerun_assignments:
+                assigned_obs = parallel_homerun_assignments[comp_index]
+                consumed_explicit_tag_ids.add(assigned_obs.element_id)
+                if "#split:" in assigned_obs.element_id:
+                    consumed_explicit_tag_ids.add(
+                        assigned_obs.element_id.split("#split:", 1)[0]
+                    )
+                return
+            comp_page = component[0].page
+            anchor = component
+            if arrowheads_only:
+                arrows = [
+                    arrow
+                    for arrow in homerun_arrowheads
+                    if arrow.page == comp_page
+                    and any(
+                        _paths_touch(arrow, vector, tolerance_pt=snap_tolerance_pt)
+                        for vector in component
+                    )
+                ]
+                if arrows:
+                    anchor = arrows
+            for obs in texts:
+                if (
+                    obs.page != comp_page
+                    or obs.page in circuit_excluded_pages
+                    or obs.element_id in circuit_excluded_text_ids
+                    or not _is_explicit_circuit_annotation(
+                        obs.text,
+                        recognized_panels=recognized_panels,
+                    )
+                ):
+                    continue
+                if _point_within_component_distance_pt(
+                    (obs.x_pt, obs.y_pt),
+                    anchor,
+                    self.topology_annotation_radius_pt,
+                ):
+                    consumed_explicit_tag_ids.add(obs.element_id)
+                    if "#split:" in obs.element_id:
+                        consumed_explicit_tag_ids.add(
+                            obs.element_id.split("#split:", 1)[0]
+                        )
+
         for comp_index, component in enumerate(homerun_components):
             page = component[0].page
             if rejected_branch_vector_ids.intersection(v.element_id for v in component):
@@ -18193,6 +18243,7 @@ class ElectricalPdfImporter:
                 # An arrowed leader touching no recognized device is a
                 # dimension or annotation leader, not a homerun. #72 names this
                 # case directly, and it is the accurate code for it.
+                consume_failed_homerun_annotations(comp_index, component)
                 unresolved_circuits.append(
                     {
                         "kind": "homerun",
@@ -18219,6 +18270,7 @@ class ElectricalPdfImporter:
                     tolerance_pt=snap_tolerance_pt,
                 ):
                     continue
+                consume_failed_homerun_annotations(comp_index, component, arrowheads_only=True)
                 unresolved_circuits.append(
                     {
                         "kind": "homerun",
@@ -18245,6 +18297,7 @@ class ElectricalPdfImporter:
             )
             if wall_conflict is not None:
                 reject_strict_branch(component)
+                consume_failed_homerun_annotations(comp_index, component, arrowheads_only=True)
                 unresolved_circuits.append(
                     {
                         "kind": "homerun",

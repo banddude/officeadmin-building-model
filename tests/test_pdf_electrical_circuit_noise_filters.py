@@ -731,3 +731,82 @@ def test_shx_text_run_arrowhead_ids_rejects_vector_v_in_text_runs_but_keeps_wire
     )
     rejected = _shx_text_run_arrowhead_ids((shx_v, rot_v, wired_arrow), vectors)
     assert rejected == {"p1:shx_v", "p1:rot_v"}
+
+
+def test_failed_homerun_consumes_adjacent_circuit_annotation() -> None:
+    """A homerun that fails closed consumes its adjacent circuit tag.
+
+    Without consuming the tag on early fail-closed exits, the downstream
+    ``device_circuit_tag`` pass either double-counts the same circuit as a
+    second unresolved record or silently rescues a rejected homerun when a
+    device happens to lie within annotation radius of the tag.
+    """
+    doc = PdfElectricalDocument(
+        source_id="failed-homerun-consume-test",
+        page_count=1,
+        texts=(
+            PdfTextObservation("p1_panel", 1, "PANEL LP", 80.0, 720.0, font_size_pt=10.0),
+            # Unassociated homerun arrow + leader with adjacent tag LP-5
+            PdfTextObservation("p1_hr_tag_1", 1, "LP-5", 212.0, 505.0, font_size_pt=8.0),
+            # Branch-run-not-isolated homerun arrow + loop near a device with adjacent tag LP-7
+            PdfTextObservation("p1_dev_near_loop", 1, "DUPLEX RECEPTACLE REC-1", 400.0, 500.0, font_size_pt=8.0),
+            PdfTextObservation("p1_hr_tag_2", 1, "LP-7", 412.0, 508.0, font_size_pt=8.0),
+            # Independent direct device tag far away should still resolve
+            PdfTextObservation("p1_dev_direct", 1, "DUPLEX RECEPTACLE REC-2", 620.0, 300.0, font_size_pt=8.0),
+            PdfTextObservation("p1_direct_tag", 1, "LP-9", 628.0, 306.0, font_size_pt=8.0),
+        ),
+        vectors=(
+            # Homerun 1: filled arrowhead + short leader far from any device
+            PdfVectorPathObservation(
+                element_id="p1_hr1_arrow",
+                page=1,
+                points_pt=((200.0, 500.0), (208.0, 502.0), (208.0, 498.0), (200.0, 500.0)),
+                closed=True,
+                metadata={"paint_operator": "f"},
+            ),
+            PdfVectorPathObservation(
+                element_id="p1_hr1_wire",
+                page=1,
+                points_pt=((208.0, 500.0), (235.0, 500.0)),
+                closed=False,
+            ),
+            # Homerun 2: filled arrowhead + wire touching an unclaimed closed box near REC-1
+            PdfVectorPathObservation(
+                element_id="p1_hr2_arrow",
+                page=1,
+                points_pt=((420.0, 500.0), (428.0, 502.0), (428.0, 498.0), (420.0, 500.0)),
+                closed=True,
+                metadata={"paint_operator": "f"},
+            ),
+            PdfVectorPathObservation(
+                element_id="p1_hr2_wire",
+                page=1,
+                points_pt=((400.0, 500.0), (420.0, 500.0)),
+                closed=False,
+            ),
+            PdfVectorPathObservation(
+                element_id="p1_hr2_box",
+                page=1,
+                points_pt=((400.0, 500.0), (400.0, 540.0), (440.0, 540.0), (440.0, 500.0), (400.0, 500.0)),
+                closed=True,
+            ),
+        ),
+    )
+    model = import_document(doc)
+    unresolved = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    # Neither LP-5 nor LP-7 should leak into device_circuit_tag
+    direct_unresolved = [row for row in unresolved if row.get("kind") == "device_circuit_tag"]
+    assert direct_unresolved == []
+    # LP-7 must NOT be rescued into a resolved circuit
+    resolved_ckts = {c.circuit_number for c in model.circuits}
+    assert "7" not in resolved_ckts
+    # Independent direct tag LP-9 MUST still resolve
+    assert "9" in resolved_ckts
+    # Both failed homeruns remain recorded once as unresolved homeruns
+    homerun_reasons = {
+        row.get("reason_code")
+        for row in unresolved
+        if row.get("kind") == "homerun"
+    }
+    assert "arrow_not_associated_to_device" in homerun_reasons
+    assert "branch_run_not_isolated" in homerun_reasons

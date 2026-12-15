@@ -3479,6 +3479,156 @@ def _shx_letter_a_arrowhead_ids(
     return letter_a_ids
 
 
+def _shx_text_run_arrowhead_ids(
+    homerun_arrowheads: Sequence[PdfVectorPathObservation],
+    vectors: Sequence[PdfVectorPathObservation],
+) -> set[str]:
+    """Return open non-synthetic arrowhead IDs that are vector-stroked chevrons in SHX text runs.
+
+    SHX vector fonts draw glyphs such as uppercase 'V' (and uncrossed chevron strokes)
+    as 3-point open axis-aligned chevrons flanked along the same baseline band by
+    adjacent character-sized open vector strokes of matching cap height. Any chevron
+    whose apex or base midpoint is touched by a longer wire segment is preserved so
+    genuine homerun arrowheads near vector annotations are never suppressed.
+    """
+    candidates = [
+        ah
+        for ah in homerun_arrowheads
+        if not ah.closed
+        and not ah.metadata.get("synthetic_segmented_arrowhead")
+        and len(ah.points_pt) == 3
+    ]
+    if not candidates:
+        return set()
+    candidate_pages = {ah.page for ah in candidates}
+    cell_size = 40.0
+    small_by_cell: dict[
+        tuple[int, int, int], list[tuple[PdfVectorPathObservation, float, float, float, float]]
+    ] = {}
+    long_segs_by_cell: dict[
+        tuple[int, int, int], list[tuple[str, tuple[float, float], tuple[float, float]]]
+    ] = {}
+    for vec in vectors:
+        if vec.page not in candidate_pages or vec.closed or len(vec.points_pt) < 2:
+            continue
+        x0, y0, x1, y1 = _vector_bbox(vec)
+        vw = x1 - x0
+        vh = y1 - y0
+        if vw <= 40.0 and vh <= 40.0:
+            for cx in range(int(math.floor(x0 / cell_size)), int(math.floor(x1 / cell_size)) + 1):
+                for cy in range(int(math.floor(y0 / cell_size)), int(math.floor(y1 / cell_size)) + 1):
+                    small_by_cell.setdefault((vec.page, cx, cy), []).append((vec, x0, y0, x1, y1))
+        else:
+            pts = vec.points_pt
+            for a, b in zip(pts, pts[1:]):
+                if math.hypot(b[0] - a[0], b[1] - a[1]) < 4.0:
+                    continue
+                sx0, sx1 = (a[0], b[0]) if a[0] <= b[0] else (b[0], a[0])
+                sy0, sy1 = (a[1], b[1]) if a[1] <= b[1] else (b[1], a[1])
+                for cx in range(int(math.floor(sx0 / cell_size)), int(math.floor(sx1 / cell_size)) + 1):
+                    for cy in range(int(math.floor(sy0 / cell_size)), int(math.floor(sy1 / cell_size)) + 1):
+                        long_segs_by_cell.setdefault((vec.page, cx, cy), []).append(
+                            (vec.element_id, a, b)
+                        )
+
+    text_run_ids: set[str] = set()
+    for ah in candidates:
+        ax0, ay0, ax1, ay1 = _vector_bbox(ah)
+        aw = ax1 - ax0
+        ah_h = ay1 - ay0
+        p0, apex, p2 = ah.points_pt[0], ah.points_pt[1], ah.points_pt[2]
+        base_mid = ((p0[0] + p2[0]) * 0.5, (p0[1] + p2[1]) * 0.5)
+        dx = apex[0] - base_mid[0]
+        dy = apex[1] - base_mid[1]
+        if abs(dx) < 0.18 * abs(dy):
+            orient = "H"
+            cap = ah_h
+            glyph_w = aw
+        elif abs(dy) < 0.18 * abs(dx):
+            orient = "V"
+            cap = aw
+            glyph_w = ah_h
+        else:
+            continue
+        if cap < 3.0 or cap > 25.0:
+            continue
+        if glyph_w < 0.3 * cap or glyph_w > 1.3 * cap:
+            continue
+
+        touches_wire = False
+        acx0 = int(math.floor((ax0 - 2.0) / cell_size))
+        acx1 = int(math.floor((ax1 + 2.0) / cell_size))
+        acy0 = int(math.floor((ay0 - 2.0) / cell_size))
+        acy1 = int(math.floor((ay1 + 2.0) / cell_size))
+        for cx in range(acx0, acx1 + 1):
+            for cy in range(acy0, acy1 + 1):
+                for vid, a, b in long_segs_by_cell.get((ah.page, cx, cy), ()):
+                    if vid == ah.element_id:
+                        continue
+                    if (
+                        _point_segment_distance_pt(apex, a, b) <= 1.5
+                        or _point_segment_distance_pt(base_mid, a, b) <= 1.5
+                    ):
+                        touches_wire = True
+                        break
+                if touches_wire:
+                    break
+            if touches_wire:
+                break
+        if touches_wire:
+            continue
+
+        if orient == "H":
+            sx0, sx1 = ax0 - 3.5 * cap, ax1 + 3.5 * cap
+            sy0, sy1 = ay0 - 0.35 * cap, ay1 + 0.35 * cap
+        else:
+            sx0, sx1 = ax0 - 0.35 * cap, ax1 + 0.35 * cap
+            sy0, sy1 = ay0 - 3.5 * cap, ay1 + 3.5 * cap
+
+        seen: set[str] = set()
+        neighbors: list[tuple[float, float]] = []
+        for cx in range(int(math.floor(sx0 / cell_size)), int(math.floor(sx1 / cell_size)) + 1):
+            for cy in range(int(math.floor(sy0 / cell_size)), int(math.floor(sy1 / cell_size)) + 1):
+                for vec, vx0, vy0, vx1, vy1 in small_by_cell.get((ah.page, cx, cy), ()):
+                    if vec.element_id == ah.element_id or vec.element_id in seen:
+                        continue
+                    seen.add(vec.element_id)
+                    if vx0 > sx1 or vx1 < sx0 or vy0 > sy1 or vy1 < sy0:
+                        continue
+                    vw = vx1 - vx0
+                    vh = vy1 - vy0
+                    if orient == "H":
+                        if (
+                            vy0 >= ay0 - 0.25 * cap
+                            and vy1 <= ay1 + 0.25 * cap
+                            and vh >= 0.45 * cap
+                            and vw <= 1.5 * cap
+                            and (vx1 <= ax0 + 0.15 * cap or vx0 >= ax1 - 0.15 * cap)
+                        ):
+                            neighbors.append((vx0, vx1))
+                    else:
+                        if (
+                            vx0 >= ax0 - 0.25 * cap
+                            and vx1 <= ax1 + 0.25 * cap
+                            and vw >= 0.45 * cap
+                            and vh <= 1.5 * cap
+                            and (vy1 <= ay0 + 0.15 * cap or vy0 >= ay1 - 0.15 * cap)
+                        ):
+                            neighbors.append((vy0, vy1))
+        if not neighbors:
+            continue
+        neighbors.sort()
+        slots: list[list[float]] = []
+        for s0, s1 in neighbors:
+            if not slots or s0 > slots[-1][1] + 0.08 * cap:
+                slots.append([s0, s1])
+            else:
+                slots[-1][1] = max(slots[-1][1], s1)
+        if len(slots) >= 2:
+            text_run_ids.add(ah.element_id)
+    return text_run_ids
+
+
 def _arrowhead_inside_small_closed_box_ids(
     homerun_arrowheads: Sequence[PdfVectorPathObservation],
     vectors: Sequence[PdfVectorPathObservation],
@@ -17287,6 +17437,10 @@ class ElectricalPdfImporter:
             homerun_arrowheads,
             vectors,
         )
+        shx_text_run_arrowhead_ids = _shx_text_run_arrowhead_ids(
+            homerun_arrowheads,
+            vectors,
+        )
         circuit_components: dict[int, list[PdfVectorPathObservation]] = {}
         for arrow_position, arrowhead in enumerate(homerun_arrowheads):
             if arrowhead.page in circuit_excluded_pages:
@@ -17294,6 +17448,7 @@ class ElectricalPdfImporter:
             if (
                 arrowhead.element_id in boxed_open_arrowhead_ids
                 or arrowhead.element_id in shx_letter_a_arrowhead_ids
+                or arrowhead.element_id in shx_text_run_arrowhead_ids
             ):
                 continue
             if arrowhead.metadata.get("synthetic_segmented_arrowhead") and (

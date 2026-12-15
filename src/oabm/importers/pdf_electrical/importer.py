@@ -2669,14 +2669,38 @@ def _is_explicit_circuit_annotation(
     if match is None:
         return False
     panel_tag = _normalize_tag(match.group("panel"))
+    cleaned = " ".join(text.split())
+    circuit_tokens = [item.strip() for item in match.group("circuits").split(",")]
+    if any(len(tok) > 3 or (len(tok) > 1 and tok.startswith("0")) for tok in circuit_tokens):
+        return False
+    prefix_before_match = text[: match.start()]
+    if re.search(
+        r"\b(?:SHEETS?|SHT\.?|DWGS?|DRAWINGS?|DETAILS?|DET\.?)\s*(?:\d+\s*/\s*)?$",
+        prefix_before_match,
+        re.IGNORECASE,
+    ):
+        # Drawing sheet and detail cross-references (e.g. ``SHEET A-130``,
+        # ``DETAIL 2/A-141``) are never circuit annotations even when a project
+        # has a single-letter panel such as ``A`` or ``E``.
+        return False
+    if re.match(r"^\s+-\s+[A-Z]{2,}", text[match.end("circuits") :], re.IGNORECASE):
+        # Labeled prose headings/classifications (e.g. ``M-1 - LIGHT INDUSTRIAL``)
+        # are not circuit tags even when ``M`` is a recognized panel.
+        return False
     if panel_tag in recognized_panels:
+        # Even for a recognized panelboard (especially single-letter panels like
+        # ``A`` or ``M``), long general-note sentences are never explicit circuit
+        # annotations. Compact comma-separated circuit lists like ``LP-1, 3, 5``
+        # stay short once spaces after commas are collapsed.
+        compact_words = re.sub(r",\s+", ",", cleaned).split()
+        if len(cleaned) > 36 or len(compact_words) > 4:
+            return False
         # A recognized panelboard by that name is real corroborating evidence.
         # Whether this particular text is an annotation or a device's own label
         # is decided per resolution site by the self-reference rule, not here:
         # rejecting every device-shaped text outright would make a genuine
         # `REC-1` annotation on a sheet with a panel named `REC` unresolvable.
         return True
-    cleaned = " ".join(text.split())
     if len(cleaned) > 36 or len(cleaned.split()) > 3:
         return False
     if panel_tag in _NON_PANEL_PROSE_WORDS:
@@ -2697,9 +2721,6 @@ def _is_explicit_circuit_annotation(
     ):
         # Street addresses and highway/cross-street callouts (e.g. ``I-405/MAIN AVE.``)
         # are never panel/circuit tags when the prefix is not a recognized panel.
-        return False
-    circuit_tokens = [item.strip() for item in match.group("circuits").split(",")]
-    if any(len(tok) > 3 or (len(tok) > 1 and tok.startswith("0")) for tok in circuit_tokens):
         return False
     return not _text_entity_hits(text)
 

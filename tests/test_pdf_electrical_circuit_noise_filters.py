@@ -502,3 +502,30 @@ def test_direct_tag_skips_unanchored_unknown_panel_and_inline_fixture_schedule()
     assert "FX-9" not in by_text
     assert by_text.get("LP-5") == "arrow_not_associated_to_device"
     assert by_text.get("ZZ-3") == "panel_id_not_recognized"
+
+
+def test_is_explicit_circuit_annotation_rejects_sheet_refs_and_prose_for_recognized_panels() -> None:
+    recognized = {"A", "E", "M", "LP1"}
+    for non_circuit in (
+        "SHEET A-101",
+        "REFER TO SHEETS A-102 & E-201",
+        "COORDINATE WITH ARCHITECT (SHEET A-101, A-102, A-201).",
+        "SEE DETAIL 2/A-105 FOR MOUNTING HEIGHT.",
+        "SHEET E-011",
+        "A-040",
+        "M-1 - INDUSTRIAL ZONE",
+        "VERIFY EXISTING LOAD FOR UNIT A-1 BEFORE RECONNECTING",
+    ):
+        assert not _is_explicit_circuit_annotation(
+            non_circuit, recognized_panels=recognized
+        ), non_circuit
+    for valid in (
+        "A-1",
+        "A-10, 12, 14",
+        "LP1-1, 3, 5, 7, 9",
+        "LP1-2 (GFI)",
+        "M-3",
+    ):
+        assert _is_explicit_circuit_annotation(
+            valid, recognized_panels=recognized
+        ), valid

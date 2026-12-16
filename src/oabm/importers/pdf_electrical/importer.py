@@ -9057,10 +9057,13 @@ def _annotation_code_legend_match(
         "CR": ("access_control_device",),
         "TV": ("catv_outlet",),
         "CATV": ("catv_outlet",),
-        "J": ("junction_box_power", "junction_box_data"),
-        "JB": ("junction_box_power", "junction_box_data"),
+        "J": ("junction_box_power", "junction_box_data", "junction_box"),
+        "JB": ("junction_box_power", "junction_box_data", "junction_box"),
         "D": ("data_outlet",),
         "DATA": ("data_outlet",),
+        "OS": ("occupancy_sensor",),
+        "VS": ("vacancy_sensor",),
+        "VC": ("vacancy_sensor",),
     }
     # A legend that lists a dimmer switch draws its dimmer glyph as a bare
     # "D"; on such a sheet D is never a data-outlet abbreviation.

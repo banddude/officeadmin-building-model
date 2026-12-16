@@ -149,3 +149,61 @@ def test_text_coded_legend_glyphs_disambiguate_identical_circles() -> None:
         if obs.get("kind") == "legend_glyph"
     ]
     assert unresolved_legend == []
+
+
+def test_annotation_code_matches_generic_junction_box_and_sensor_legend_rows() -> None:
+    from oabm.importers.pdf_electrical import (
+        PdfSymbolObservation,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+    from oabm.importers.pdf_electrical.importer import (
+        _LegendEntry,
+        _LegendRegion,
+        _annotation_code_legend_match,
+        _make_vector_cluster,
+    )
+
+    proto = _make_vector_cluster(
+        (
+            PdfVectorPathObservation(
+                "p1:v1",
+                1,
+                ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)),
+                closed=True,
+            ),
+        )
+    )
+    region = _LegendRegion(page=1, method="title-match", confidence=0.98, heading=None, rows=())
+    jb_entry = _LegendEntry(
+        entity_kind="device",
+        canonical_type="junction_box",
+        confidence=0.95,
+        prototype=proto,
+        label=PdfTextObservation("p1:t1", 1, "WALL/CEILING MOUNTED JUNCTION BOX", 100.0, 100.0),
+        region=region,
+    )
+    os_entry = _LegendEntry(
+        entity_kind="device",
+        canonical_type="occupancy_sensor",
+        confidence=0.95,
+        prototype=proto,
+        label=PdfTextObservation("p1:t2", 1, "CEILING MOUNTED OCCUPANCY SENSOR", 100.0, 80.0),
+        region=region,
+    )
+    entries = (jb_entry, os_entry)
+
+    for code, expected in (("J", "junction_box"), ("JB", "junction_box"), ("OS", "occupancy_sensor")):
+        sym = PdfSymbolObservation(
+            element_id=f"p2:ann:{code}",
+            page=2,
+            name=code,
+            x_pt=200.0,
+            y_pt=200.0,
+            source_kind="annotation:square",
+            metadata={"contents": code},
+        )
+        matched = _annotation_code_legend_match(sym, entries)
+        assert matched is not None
+        entry, _diag = matched
+        assert entry is not None and entry.canonical_type == expected

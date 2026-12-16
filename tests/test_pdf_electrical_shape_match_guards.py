@@ -487,3 +487,40 @@ def test_low_vector_prototype_rejects_oversized_minor_axis_cluster() -> None:
         shape_signature='sig:oversized_minor_cluster',
     )
     assert _cluster_match_score(oversized, proto) == 0.0
+
+
+def test_four_segment_stroke_rectangle_prototype_rejects_solid_filled_cluster() -> None:
+    """A stroke-only 4-segment square-with-X prototype must not match solid-filled quads."""
+    proto = _VectorCluster(
+        page=1,
+        bbox_pt=(0.0, 0.0, 10.0, 10.0),
+        center_pt=(5.0, 5.0),
+        geometry_key='gk:four_seg_rect_proto',
+        vectors=(
+            PdfVectorPathObservation(element_id='fsr:l', page=1, points_pt=((0.0, 0.0), (0.0, 10.0)), closed=False, metadata={'paint_operator': 'S'}),
+            PdfVectorPathObservation(element_id='fsr:r', page=1, points_pt=((10.0, 0.0), (10.0, 10.0)), closed=False, metadata={'paint_operator': 'S'}),
+            PdfVectorPathObservation(element_id='fsr:b', page=1, points_pt=((0.0, 0.0), (10.0, 0.0)), closed=False, metadata={'paint_operator': 'S'}),
+            PdfVectorPathObservation(element_id='fsr:t', page=1, points_pt=((0.0, 10.0), (10.0, 10.0)), closed=False, metadata={'paint_operator': 'S'}),
+            PdfVectorPathObservation(element_id='fsr:d1', page=1, points_pt=((0.0, 0.0), (10.0, 10.0)), closed=False, metadata={'paint_operator': 'S'}),
+            PdfVectorPathObservation(element_id='fsr:d2', page=1, points_pt=((0.0, 10.0), (10.0, 0.0)), closed=False, metadata={'paint_operator': 'S'}),
+        ),
+        shape_signature='sig:four_seg_rect_proto',
+    )
+    filled_cluster = _VectorCluster(
+        page=1,
+        bbox_pt=(100.0, 100.0, 110.0, 110.0),
+        center_pt=(105.0, 105.0),
+        geometry_key='gk:solid_filled_quads_cluster',
+        vectors=tuple(
+            PdfVectorPathObservation(
+                element_id=f'sfq:v{i}',
+                page=1,
+                points_pt=((100.0 + i, 100.0), (102.0 + i, 100.0), (102.0 + i, 110.0), (100.0 + i, 110.0)),
+                closed=True,
+                metadata={'paint_operator': 'f'},
+            )
+            for i in range(6)
+        ),
+        shape_signature='sig:solid_filled_quads_cluster',
+    )
+    assert _cluster_match_score(filled_cluster, proto) == 0.0

@@ -4489,12 +4489,20 @@ def _semantic_text(symbol: PdfSymbolObservation) -> str:
     return " ".join(parts).replace("/", " ").replace("_", " ").replace("-", " ").upper()
 
 
+_LEGEND_INTRO_HEADING_RE = re.compile(
+    r"(?:\bAS\s+FOLLOWS\s*:$|\b(?:DESIGNATIONS?|FINISHES?|ABBREVIATIONS?)\s*:$)",
+    re.IGNORECASE,
+)
+
+
 def _classify_semantic_text(
     semantic: str,
     rules: Sequence[SymbolRule],
     *,
     ambiguity_margin: float,
 ) -> tuple[tuple[str, str, float] | None, list[dict[str, Any]]]:
+    if _LEGEND_INTRO_HEADING_RE.search(semantic.strip()):
+        return None, []
     matches: dict[tuple[str, str], float] = {}
     for rule in rules:
         if re.search(rule.pattern, semantic, re.IGNORECASE):

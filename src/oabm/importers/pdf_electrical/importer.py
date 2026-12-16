@@ -6760,6 +6760,10 @@ def _cluster_match_score(
         min_scale_ratio = c_min / p_min
         if min_scale_ratio < 0.30 or min_scale_ratio > 3.3:
             return 0.0
+    if len(prototype.vectors) <= 2 and p_min >= 5.0 and c_min > 0.0:
+        min_scale_ratio = c_min / p_min
+        if min_scale_ratio < 0.30 or min_scale_ratio > 2.35:
+            return 0.0
     p_strokes = len(prototype.vectors)
     c_strokes = len(cluster.vectors)
     if p_strokes >= 7 and c_strokes > p_strokes * 5:

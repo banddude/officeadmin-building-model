@@ -436,3 +436,54 @@ def test_mid_stroke_prototype_rejects_excessive_cluster_stroke_count() -> None:
         shape_signature='sig:dense_cluster_45',
     )
     assert _cluster_match_score(dense_cluster, proto) == 0.0
+
+
+def test_low_vector_prototype_rejects_oversized_minor_axis_cluster() -> None:
+    """A 1-to-2-vector 2D prototype must not match a cluster >2.35x wider on its minor axis."""
+    proto = _VectorCluster(
+        page=1,
+        bbox_pt=(0.0, 0.0, 18.0, 8.0),
+        center_pt=(9.0, 4.0),
+        geometry_key='gk:low_vec_proto',
+        vectors=(
+            PdfVectorPathObservation(
+                element_id='lvp:v0',
+                page=1,
+                points_pt=((0.0, 0.0), (14.0, 0.0), (14.0, 8.0), (0.0, 8.0), (0.0, 0.0)),
+                closed=False,
+                metadata={'paint_operator': 'S'},
+            ),
+            PdfVectorPathObservation(
+                element_id='lvp:v1',
+                page=1,
+                points_pt=((14.0, 4.0), (18.0, 4.0)),
+                closed=False,
+                metadata={'paint_operator': 'S'},
+            ),
+        ),
+        shape_signature='sig:low_vec_proto',
+    )
+    oversized = _VectorCluster(
+        page=1,
+        bbox_pt=(100.0, 100.0, 136.0, 120.0),
+        center_pt=(118.0, 110.0),
+        geometry_key='gk:oversized_minor_cluster',
+        vectors=(
+            PdfVectorPathObservation(
+                element_id='omc:v0',
+                page=1,
+                points_pt=((100.0, 100.0), (128.0, 100.0), (128.0, 120.0), (100.0, 120.0), (100.0, 100.0)),
+                closed=False,
+                metadata={'paint_operator': 'S'},
+            ),
+            PdfVectorPathObservation(
+                element_id='omc:v1',
+                page=1,
+                points_pt=((128.0, 110.0), (136.0, 110.0)),
+                closed=False,
+                metadata={'paint_operator': 'S'},
+            ),
+        ),
+        shape_signature='sig:oversized_minor_cluster',
+    )
+    assert _cluster_match_score(oversized, proto) == 0.0

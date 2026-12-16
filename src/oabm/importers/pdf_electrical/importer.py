@@ -6625,6 +6625,35 @@ def _is_closed_rectangle_vector(v: PdfVectorPathObservation) -> bool:
     )
 
 
+def _has_four_segment_rectangle_outline(cluster: _VectorCluster) -> bool:
+    """True when non-white vectors are straight 2-point segments including 4 orthogonal outer edges."""
+    non_white = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
+    if len(non_white) < 4:
+        return False
+    if not all(len(v.points_pt) == 2 and not _vector_contains_bezier(v) for v in non_white):
+        return False
+    x0, y0, x1, y1 = cluster.bbox_pt
+    w = x1 - x0
+    h = y1 - y0
+    if min(w, h) < 4.0:
+        return False
+    tol = max(0.5, 0.08 * min(w, h))
+    has_left = has_right = has_bottom = has_top = False
+    for v in non_white:
+        (ax, ay), (bx, by) = v.points_pt
+        if abs(ax - bx) <= tol and abs(by - ay) >= 0.75 * h:
+            if abs(ax - x0) <= tol:
+                has_left = True
+            if abs(ax - x1) <= tol:
+                has_right = True
+        elif abs(ay - by) <= tol and abs(bx - ax) >= 0.75 * w:
+            if abs(ay - y0) <= tol:
+                has_bottom = True
+            if abs(ay - y1) <= tol:
+                has_top = True
+    return has_left and has_right and has_bottom and has_top
+
+
 def _has_closed_rectangle_outline(cluster: _VectorCluster) -> bool:
     """True when a cluster is a closed rectangle or a closed rectangle with straight 2-point hatching/wall linework."""
     if _is_simple_closed_rectangle_cluster(cluster):
@@ -6803,6 +6832,16 @@ def _cluster_match_score(
         )
         if p_segs <= 20 and c_segs >= max(40, p_segs * 4):
             return 0.0
+        p_nw = [v for v in prototype.vectors if not _is_white_paint_vector(v)]
+        c_nw = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
+        if (
+            p_nw
+            and c_nw
+            and all(_paint_family(v) == "stroke" for v in p_nw)
+            and all(_paint_family(v) in ("fill", "fill-stroke") for v in c_nw)
+        ):
+            return 0.0
+    elif _has_four_segment_rectangle_outline(prototype):
         p_nw = [v for v in prototype.vectors if not _is_white_paint_vector(v)]
         c_nw = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
         if (

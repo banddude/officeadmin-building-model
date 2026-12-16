@@ -799,6 +799,7 @@ class _LegendEntry:
     label: PdfTextObservation
     region: _LegendRegion
     label_source_element_ids: tuple[str, ...] = ()
+    interior_code: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -7151,12 +7152,45 @@ def _unresolved_match_reason(
     return "below threshold"
 
 
+_INTERIOR_GLYPH_CODE_RE = re.compile(r"^[A-Z0-9]{1,3}$")
+
+
+def _cluster_interior_code(
+    bbox_pt: tuple[float, float, float, float],
+    page_texts: Sequence[PdfTextObservation],
+) -> tuple[str, tuple[str, ...]] | None:
+    x0, y0, x1, y1 = bbox_pt
+    margin = 1.5
+    codes: set[str] = set()
+    element_ids: list[str] = []
+    for text in page_texts:
+        if not (x0 - margin <= text.x_pt <= x1 + margin and y0 - margin <= text.y_pt <= y1 + margin):
+            continue
+        token = "".join(text.text.split()).upper()
+        if not _INTERIOR_GLYPH_CODE_RE.fullmatch(token):
+            continue
+        codes.add(token)
+        element_ids.append(text.element_id)
+    if len(codes) != 1:
+        return None
+    return next(iter(codes)), tuple(element_ids)
+
+
 def _match_cluster_to_legend_entries(
     cluster: _VectorCluster,
     entries: Sequence[_LegendEntry],
     *,
     texts: Sequence[PdfTextObservation] = (),
 ) -> tuple[_LegendEntry | None, dict[str, Any]]:
+    if any(entry.interior_code is not None for entry in entries):
+        page_texts = [text for text in texts if text.page == cluster.page]
+        interior = _cluster_interior_code(cluster.bbox_pt, page_texts)
+        cluster_code = interior[0] if interior is not None else None
+        entries = tuple(
+            entry
+            for entry in entries
+            if entry.interior_code is None or entry.interior_code == cluster_code
+        )
     candidate_strokes = _comparison_stroke_counts(cluster)
     base_diagnostics: dict[str, Any] = {
         "nearest_type": None,
@@ -14938,6 +14972,10 @@ def _recognize_legend_shapes(
             ).append(entry)
             classified_entries_by_page.setdefault(prototype.page, []).append(entry)
 
+    texts_by_page: dict[int, list[PdfTextObservation]] = {}
+    for text in texts:
+        texts_by_page.setdefault(text.page, []).append(text)
+
     legend_by_signature: dict[tuple[int, str], _LegendEntry] = {}
     for (page, signature), entries in sorted(entries_by_signature.items()):
         classifications = {
@@ -14945,6 +14983,47 @@ def _recognize_legend_shapes(
             for entry in entries
         }
         if len(classifications) != 1:
+            page_texts = texts_by_page.get(page, ())
+            coded_groups: dict[str, list[tuple[_LegendEntry, tuple[str, ...]]]] = {}
+            all_coded = True
+            for entry in entries:
+                interior = _cluster_interior_code(entry.prototype.bbox_pt, page_texts)
+                if interior is None:
+                    all_coded = False
+                    break
+                code, code_text_ids = interior
+                coded_groups.setdefault(code, []).append((entry, code_text_ids))
+            if all_coded and all(
+                len(
+                    {
+                        (item[0].entity_kind, item[0].canonical_type)
+                        for item in group
+                    }
+                )
+                == 1
+                for group in coded_groups.values()
+            ):
+                for code, group in sorted(coded_groups.items()):
+                    best_entry, code_text_ids = sorted(
+                        group,
+                        key=lambda item: (
+                            -item[0].confidence,
+                            item[0].label.element_id,
+                            item[0].prototype.geometry_key,
+                        ),
+                    )[0]
+                    legend_text_ids.update(code_text_ids)
+                    legend_by_signature[(page, f"{signature}:code={code}")] = _LegendEntry(
+                        entity_kind=best_entry.entity_kind,
+                        canonical_type=best_entry.canonical_type,
+                        confidence=best_entry.confidence,
+                        prototype=best_entry.prototype,
+                        label=best_entry.label,
+                        region=best_entry.region,
+                        label_source_element_ids=best_entry.label_source_element_ids,
+                        interior_code=code,
+                    )
+                continue
             for entry in entries:
                 unresolved.append(
                     {
@@ -15278,6 +15357,86 @@ def _recognize_legend_shapes(
         return non_single_line or entries
 
     legend_only_pages = _legend_only_pages(texts, legend_entries_by_page.keys())
+
+    # Closed single-vector glyphs (such as circle-with-letter symbols) that touch
+    # branch wires get dropped by _cluster_small_vector_glyphs because the unioned
+    # bbox exceeds _GLYPH_PATH_MAX_EXTENT_PT. When a page has active text-coded
+    # legend entries (locally or via explicit cross-sheet reference), rescue closed
+    # single-vector loops whose scale matches a text-coded prototype and whose
+    # interior contains one of its exact legend codes.
+    field_cluster_vector_ids = {
+        element_id
+        for cluster in field_clusters
+        for element_id in cluster.source_element_ids
+    } | matched_vector_ids
+    vectors_by_page: dict[int, list[PdfVectorPathObservation]] = {}
+    for vector in vectors:
+        vectors_by_page.setdefault(vector.page, []).append(vector)
+    rescued_clusters: list[_VectorCluster] = []
+    for page, page_vectors in sorted(vectors_by_page.items()):
+        if page in legend_only_pages:
+            continue
+        active_coded_entries = [
+            entry
+            for entry in legend_entries_by_page.get(page, ())
+            if entry.interior_code is not None
+        ]
+        for ref in references_by_page.get(page, ()):
+            active_coded_entries.extend(
+                entry
+                for entry in _remote_entries_for_page(ref.legend_page, page)
+                if entry.interior_code is not None
+            )
+        if not active_coded_entries:
+            continue
+        active_codes = {
+            entry.interior_code
+            for entry in active_coded_entries
+            if entry.interior_code is not None
+        }
+        proto_widths = [
+            entry.prototype.bbox_pt[2] - entry.prototype.bbox_pt[0]
+            for entry in active_coded_entries
+        ]
+        proto_heights = [
+            entry.prototype.bbox_pt[3] - entry.prototype.bbox_pt[1]
+            for entry in active_coded_entries
+        ]
+        min_w = min(proto_widths) * 0.5
+        max_w = max(proto_widths) * 2.0
+        min_h = min(proto_heights) * 0.5
+        max_h = max(proto_heights) * 2.0
+        page_texts = texts_by_page.get(page, ())
+        for vector in page_vectors:
+            if (
+                vector.element_id in field_cluster_vector_ids
+                or vector.element_id in screened_vector_ids
+            ):
+                continue
+            pts = vector.points_pt
+            if len(pts) < 4:
+                continue
+            is_closed_loop = vector.closed or (
+                math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 0.5
+            )
+            if not is_closed_loop:
+                continue
+            vb = _vector_bbox(vector)
+            w = vb[2] - vb[0]
+            h = vb[3] - vb[1]
+            if not (min_w <= w <= max_w and min_h <= h <= max_h):
+                continue
+            interior = _cluster_interior_code(vb, page_texts)
+            if interior is None or interior[0] not in active_codes:
+                continue
+            candidate_cluster = _make_vector_cluster((vector,))
+            if cluster_inside_legend_frame(candidate_cluster):
+                continue
+            rescued_clusters.append(candidate_cluster)
+            field_cluster_vector_ids.add(vector.element_id)
+    if rescued_clusters:
+        field_clusters = (*field_clusters, *rescued_clusters)
+
     for cluster in field_clusters:
         if cluster.page in legend_only_pages:
             continue

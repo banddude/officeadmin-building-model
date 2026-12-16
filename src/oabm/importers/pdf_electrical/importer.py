@@ -6626,7 +6626,7 @@ def _is_closed_rectangle_vector(v: PdfVectorPathObservation) -> bool:
 
 
 def _has_closed_rectangle_outline(cluster: _VectorCluster) -> bool:
-    """True when a cluster is a closed rectangle or a closed rectangle with straight 2-point interior linework."""
+    """True when a cluster is a closed rectangle or a closed rectangle with straight 2-point hatching/wall linework."""
     if _is_simple_closed_rectangle_cluster(cluster):
         return True
     non_white = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
@@ -6640,7 +6640,7 @@ def _has_closed_rectangle_outline(cluster: _VectorCluster) -> bool:
         if _is_closed_rectangle_vector(v):
             xs = [pt[0] for pt in v.points_pt]
             ys = [pt[1] for pt in v.points_pt]
-            if (max(xs) - min(xs)) >= 0.85 * cw and (max(ys) - min(ys)) >= 0.85 * ch:
+            if (max(xs) - min(xs)) >= 0.50 * cw and (max(ys) - min(ys)) >= 0.45 * ch:
                 outer_rect = v
                 break
     if outer_rect is None:
@@ -6784,12 +6784,9 @@ def _cluster_match_score(
         != _is_disconnected_parallel_open_segments(prototype)
     ):
         return 0.0
-    if (
-        _is_simple_closed_rectangle_cluster(prototype)
-        and not _cluster_has_closed_loop(cluster)
-    ):
-        return 0.0
     if _has_closed_rectangle_outline(prototype):
+        if not _cluster_has_closed_loop(cluster):
+            return 0.0
         p_segs = sum(
             len(v.points_pt) if (v.closed and len(v.points_pt) >= 3) else max(0, len(v.points_pt) - 1)
             for v in prototype.vectors

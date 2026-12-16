@@ -299,3 +299,99 @@ def test_stroke_only_hatched_rectangle_rejects_solid_filled_triangles() -> None:
         shape_signature='sig:solid_bar',
     )
     assert _cluster_match_score(solid_bar, proto) == 0.0
+
+
+def test_hatched_closed_rectangle_rejects_open_loop_cluster() -> None:
+    """A hatched closed-rectangle prototype must not match an open-loop line cluster."""
+    outer = PdfVectorPathObservation(
+        element_id='hloop:outer',
+        page=1,
+        points_pt=((0.0, 0.0), (24.0, 0.0), (24.0, 8.0), (0.0, 8.0)),
+        closed=True,
+        metadata={'paint_operator': 'S'},
+    )
+    hatches = tuple(
+        PdfVectorPathObservation(
+            element_id=f'hloop:h{i}',
+            page=1,
+            points_pt=((4.0 + i * 4.0, 0.0), (6.0 + i * 4.0, 8.0)),
+            closed=False,
+            metadata={'paint_operator': 'S'},
+        )
+        for i in range(4)
+    )
+    proto = _VectorCluster(
+        page=1,
+        bbox_pt=(0.0, 0.0, 24.0, 8.0),
+        center_pt=(12.0, 4.0),
+        geometry_key='gk:hatched_loop_proto',
+        vectors=(outer, *hatches),
+        shape_signature='sig:hatched_loop_proto',
+    )
+
+    open_a = PdfVectorPathObservation(
+        element_id='open:a',
+        page=1,
+        points_pt=((100.0, 50.0), (124.0, 50.0)),
+        closed=False,
+        metadata={'paint_operator': 'S'},
+    )
+    open_b = PdfVectorPathObservation(
+        element_id='open:b',
+        page=1,
+        points_pt=((124.0, 50.0), (124.0, 58.0)),
+        closed=False,
+        metadata={'paint_operator': 'S'},
+    )
+    open_cluster = _VectorCluster(
+        page=1,
+        bbox_pt=(100.0, 50.0, 124.0, 58.0),
+        center_pt=(112.0, 54.0),
+        geometry_key='gk:open_cluster',
+        vectors=(open_a, open_b),
+        shape_signature='sig:open_cluster',
+    )
+    assert _cluster_match_score(open_cluster, proto) == 0.0
+
+
+def test_wall_mounted_closed_rectangle_rejects_open_loop_cluster() -> None:
+    """A closed-rectangle prototype with attached wall-line segments must reject open-loop clusters."""
+    rect = PdfVectorPathObservation(
+        element_id='wrect:body',
+        page=1,
+        points_pt=((6.0, 0.0), (28.0, 0.0), (28.0, 7.0), (6.0, 7.0)),
+        closed=True,
+        metadata={'paint_operator': 'S'},
+    )
+    wall_top = PdfVectorPathObservation(
+        element_id='wrect:wall',
+        page=1,
+        points_pt=((0.0, 13.0), (35.0, 13.0)),
+        closed=False,
+        metadata={'paint_operator': 'S'},
+    )
+    proto = _VectorCluster(
+        page=1,
+        bbox_pt=(0.0, 0.0, 35.0, 13.0),
+        center_pt=(17.5, 6.5),
+        geometry_key='gk:wall_rect_proto',
+        vectors=(rect, wall_top),
+        shape_signature='sig:wall_rect_proto',
+    )
+
+    open_arc = PdfVectorPathObservation(
+        element_id='open:arc',
+        page=1,
+        points_pt=((50.0, 50.0), (68.0, 62.0), (85.0, 50.0)),
+        closed=False,
+        metadata={'paint_operator': 'S'},
+    )
+    open_cluster = _VectorCluster(
+        page=1,
+        bbox_pt=(50.0, 50.0, 85.0, 62.0),
+        center_pt=(67.5, 56.0),
+        geometry_key='gk:open_arc_cluster',
+        vectors=(open_arc,),
+        shape_signature='sig:open_arc_cluster',
+    )
+    assert _cluster_match_score(open_cluster, proto) == 0.0

@@ -127,3 +127,42 @@ def test_disconnected_parallel_open_segments_rejected_against_closed_box() -> No
     assert _cluster_match_score(ticks, rect_prototype) == 0.0
     assert _cluster_match_score(rect_prototype, ticks) == 0.0
     assert _cluster_match_score(ticks, matching_ticks) > 0.8
+
+
+def test_simple_closed_rectangle_rejects_open_scurve_glyph() -> None:
+    rect_prototype = _make_cluster(0.0, 0.0, 22.0, 7.0, 4, 'rect')
+    stem = PdfVectorPathObservation(
+        element_id='scurve:stem',
+        page=1,
+        points_pt=((100.0, 102.0), (109.0, 102.0)),
+        closed=False,
+    )
+    arc_pts = [
+        (100.5, 103.2), (100.3, 102.0), (101.0, 100.8), (102.5, 100.5),
+        (104.0, 101.2), (104.5, 102.0), (105.5, 103.2), (107.0, 103.5),
+        (108.5, 102.8), (108.8, 101.6), (108.0, 100.5),
+    ]
+    curve_vecs = [
+        PdfVectorPathObservation(
+            element_id=f'scurve:{i}',
+            page=1,
+            points_pt=(arc_pts[i], arc_pts[i + 1]),
+            closed=False,
+        )
+        for i in range(len(arc_pts) - 1)
+    ]
+    all_vecs = (stem, *curve_vecs)
+    xs = [pt[0] for vec in all_vecs for pt in vec.points_pt]
+    ys = [pt[1] for vec in all_vecs for pt in vec.points_pt]
+    open_glyph = _VectorCluster(
+        page=1,
+        bbox_pt=(min(xs), min(ys), max(xs), max(ys)),
+        center_pt=((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0),
+        geometry_key='gk:scurve',
+        vectors=all_vecs,
+        shape_signature='sig:scurve',
+    )
+    closed_box_candidate = _make_cluster(200.0, 100.0, 20.0, 6.5, 4, 'cand_box')
+
+    assert _cluster_match_score(open_glyph, rect_prototype) == 0.0
+    assert _cluster_match_score(closed_box_candidate, rect_prototype) > 0.8

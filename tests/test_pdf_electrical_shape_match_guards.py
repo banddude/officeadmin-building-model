@@ -524,3 +524,43 @@ def test_four_segment_stroke_rectangle_prototype_rejects_solid_filled_cluster() 
         shape_signature='sig:solid_filled_quads_cluster',
     )
     assert _cluster_match_score(filled_cluster, proto) == 0.0
+
+
+def test_prose_note_callout_leader_detected_and_explicit_circuit_preserved() -> None:
+    """A 3-point bent leader with a horizontal shelf beside prose text is a note callout unless labeled with a circuit."""
+    from oabm.importers.pdf_electrical.importer import (
+        PdfTextObservation,
+        _is_prose_note_callout_leader,
+    )
+
+    leader = PdfVectorPathObservation(
+        element_id='p1:vector:callout1',
+        page=1,
+        points_pt=((100.0, 100.0), (115.0, 120.0), (145.0, 120.0)),
+        closed=False,
+        metadata={'paint_operator': 'S'},
+    )
+    prose_note = PdfTextObservation(
+        element_id='p1:text:note1',
+        page=1,
+        text='(N) RECESSED OUTLET',
+        x_pt=152.0,
+        y_pt=120.0,
+    )
+    assert _is_prose_note_callout_leader((leader,), (prose_note,)) is True
+
+    circuit_tag = PdfTextObservation(
+        element_id='p1:text:ckt1',
+        page=1,
+        text='LP1-3',
+        x_pt=120.0,
+        y_pt=125.0,
+    )
+    assert (
+        _is_prose_note_callout_leader(
+            (leader,),
+            (prose_note, circuit_tag),
+            recognized_panels=('LP1',),
+        )
+        is False
+    )

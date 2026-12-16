@@ -3955,6 +3955,60 @@ def _shx_text_run_arrowhead_ids(
     return text_run_ids
 
 
+def _is_prose_note_callout_leader(
+    component: Sequence[PdfVectorPathObservation],
+    texts: Sequence[PdfTextObservation],
+    *,
+    recognized_panels: Sequence[str] = (),
+    shelf_tip_radius_pt: float = 14.0,
+    circuit_check_radius_pt: float = 40.0,
+) -> bool:
+    """True when a single 3-point bent leader ends in a horizontal shelf beside prose note text.
+
+    Architectural and electrical callout notes typically use a 3-point leader with a
+    sloped shaft pointing to a plan feature and a horizontal text-landing shelf ending
+    next to a multi-word descriptive note (e.g. ``(N) FLOOR OUTLET``, ``REPLACE (E)``).
+    When no explicit panel/circuit annotation sits near the leader, it is a note callout
+    rather than an unlabeled electrical homerun.
+    """
+    if len(component) != 1:
+        return False
+    vec = component[0]
+    if vec.closed or _vector_contains_bezier(vec) or len(vec.points_pt) != 3:
+        return False
+    p0, p1, p2 = vec.points_pt
+    seg1_horiz = abs(p1[1] - p0[1]) <= 1.0 and abs(p1[0] - p0[0]) >= 6.0
+    seg2_horiz = abs(p2[1] - p1[1]) <= 1.0 and abs(p2[0] - p1[0]) >= 6.0
+    if seg1_horiz == seg2_horiz:
+        return False
+    if seg2_horiz:
+        if abs(p1[1] - p0[1]) < 2.0:
+            return False
+        shelf_tip = p2
+    else:
+        if abs(p2[1] - p1[1]) < 2.0:
+            return False
+        shelf_tip = p0
+    page = vec.page
+    has_prose_note = False
+    for obs in texts:
+        if obs.page != page:
+            continue
+        if _is_explicit_circuit_annotation(obs.text, recognized_panels=recognized_panels):
+            if _point_within_component_distance_pt(
+                (obs.x_pt, obs.y_pt), component, circuit_check_radius_pt
+            ):
+                return False
+            continue
+        if math.hypot(obs.x_pt - shelf_tip[0], obs.y_pt - shelf_tip[1]) <= shelf_tip_radius_pt:
+            words = re.findall(r"[A-Za-z]{3,}", obs.text)
+            if len(words) >= 2 or (
+                len(words) == 1 and re.search(r"\([NE]\)", obs.text)
+            ):
+                has_prose_note = True
+    return has_prose_note
+
+
 def _arrowhead_inside_small_closed_box_ids(
     homerun_arrowheads: Sequence[PdfVectorPathObservation],
     vectors: Sequence[PdfVectorPathObservation],
@@ -18502,6 +18556,11 @@ class ElectricalPdfImporter:
                     component,
                     keynote_bubble_boxes_by_page.get(page, ()),
                     tolerance_pt=snap_tolerance_pt,
+                ) or _is_prose_note_callout_leader(
+                    component,
+                    texts,
+                    recognized_panels=recognized_panels,
+                    circuit_check_radius_pt=self.topology_annotation_radius_pt,
                 ):
                     continue
                 # An arrowed leader touching no recognized device is a
@@ -18632,6 +18691,13 @@ class ElectricalPdfImporter:
                 )
             ]
             if not parsed:
+                if _is_prose_note_callout_leader(
+                    component,
+                    texts,
+                    recognized_panels=recognized_panels,
+                    circuit_check_radius_pt=self.topology_annotation_radius_pt,
+                ):
+                    continue
                 unresolved_circuits.append(
                     {
                         "kind": "homerun",

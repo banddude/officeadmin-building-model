@@ -4489,6 +4489,13 @@ def _semantic_text(symbol: PdfSymbolObservation) -> str:
     return " ".join(parts).replace("/", " ").replace("_", " ").replace("-", " ").upper()
 
 
+_PASSIVE_LOW_VOLTAGE_DEVICE_TYPES: frozenset[str] = frozenset(
+    {
+        "data_outlet",
+        "catv_outlet",
+        "junction_box_data",
+    }
+)
 _LEGEND_INTRO_HEADING_RE = re.compile(
     r"(?:\bAS\s+FOLLOWS\s*:$|\b(?:DESIGNATIONS?|FINISHES?|ABBREVIATIONS?)\s*:$)",
     re.IGNORECASE,
@@ -18939,6 +18946,19 @@ class ElectricalPdfImporter:
                     entity_source_positions[entity.id][2],
                 ) <= self.topology_annotation_radius_pt
             ]
+            if len(nearby_devices) > 1:
+                # Passive low-voltage communication outlets (data, CATV, data J-boxes)
+                # are not fed by line-voltage branch circuits; when a direct panel
+                # circuit tag sits beside a powered device and a co-located passive
+                # comms outlet, associate the circuit to the sole powered device.
+                powered_nearby = [
+                    entity
+                    for entity in nearby_devices
+                    if getattr(entity, "device_type", None)
+                    not in _PASSIVE_LOW_VOLTAGE_DEVICE_TYPES
+                ]
+                if len(powered_nearby) == 1:
+                    nearby_devices = powered_nearby
             if len(nearby_devices) == 1 and entity_identity_text_owner.get(
                 observation.element_id
             ) == nearby_devices[0].id:

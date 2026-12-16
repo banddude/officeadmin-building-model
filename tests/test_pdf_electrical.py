@@ -9732,3 +9732,46 @@ def test_cad_shx_prose_note_annotation_is_not_classified_as_equipment() -> None:
 
     model = ElectricalPdfImporter().import_document(document)
     assert model.electrical_equipment == ()
+
+
+def test_direct_circuit_tag_ignores_colocated_passive_low_voltage_outlet(
+    tmp_path: Path,
+) -> None:
+    """Direct branch-circuit tag near a powered device and a co-located data outlet resolves to the powered device."""
+    model = _circuit_probe_model(
+        tmp_path / "direct-tag-colocated-data.pdf",
+        b"BT /F1 10 Tf 1 0 0 1 70 540 Tm (PANEL LP 120/208V 3PH) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 560 440 Tm (ELECTRICAL LEGEND) Tj ET\n"
+        b"565 415 m 575 415 l 570 425 l h S\n"
+        b"BT /F1 8 Tf 1 0 0 1 585 417 Tm (DATA OUTLET) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 462 Tm (EVSE-1) Tj ET\n"
+        b"175 445 10 10 re S\n"
+        b"180 420 m 190 420 l 185 430 l h S\n"
+        b"BT /F1 9 Tf 1 0 0 1 200 448 Tm (LP-1) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 170 302 Tm (EVSE-2) Tj ET\n"
+        b"175 285 10 10 re S\n"
+        b"BT /F1 8 Tf 1 0 0 1 180 272 Tm (EVSE-3) Tj ET\n"
+        b"185 255 10 10 re S\n"
+        b"BT /F1 9 Tf 1 0 0 1 200 288 Tm (LP-3) Tj ET\n"
+        b"BT /F1 10 Tf 1 0 0 1 600 540 Tm (PANEL LP SCHEDULE) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 515 Tm (1 RECEPTACLE LOAD) Tj ET\n"
+        b"BT /F1 8 Tf 1 0 0 1 600 500 Tm (3 RECEPTACLE LOAD) Tj ET\n",
+        "fixture:direct-tag-colocated-data",
+    )
+    assert any(d.device_type == "data_outlet" for d in model.electrical_devices)
+    assert [circuit.circuit_number for circuit in model.circuits] == ["1"]
+    circuit_1 = model.circuits[0]
+    assert circuit_1.attributes["pdf_electrical"]["evidence_methods"] == [
+        "pdf-device-circuit-tag"
+    ]
+    assert len(circuit_1.load_port_ids) == 1
+    load_port = next(p for p in model.ports if p.id == circuit_1.load_port_ids[0])
+    load_device = next(d for d in model.electrical_devices if d.id == load_port.owner_id)
+    assert load_device.device_type == "evse"
+
+    unresolved = model.attributes["pdf_electrical"]["unresolved_circuits"]
+    assert any(
+        row.get("source_text") == "LP-3"
+        and row.get("reason_code") == "ambiguous_device_association"
+        for row in unresolved
+    )

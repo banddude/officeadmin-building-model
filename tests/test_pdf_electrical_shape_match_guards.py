@@ -627,3 +627,33 @@ def test_cross_kind_equipment_tie_breaker_fails_closed_below_strong_score() -> N
     assert matched_exact is not None
     assert matched_exact.entity_kind == 'equipment'
     assert matched_exact.canonical_type == 'panelboard'
+
+
+def test_classify_semantic_text_skips_legend_intro_headings() -> None:
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _classify_semantic_text,
+    )
+
+    for heading in (
+        'RECEPTACLE DESIGNATIONS AS FOLLOWS:',
+        'CEILING MOUNTED RECEPTACLE FINISHES:',
+        'LIGHTING FIXTURE ABBREVIATIONS:',
+        'SWITCH DESIGNATIONS:',
+    ):
+        cls, ranked = _classify_semantic_text(
+            heading,
+            DEFAULT_SYMBOL_RULES,
+            ambiguity_margin=0.05,
+        )
+        assert cls is None, f'heading {heading!r} should not classify as a device'
+        assert ranked == []
+
+    # Real legend device labels still classify normally.
+    cls_real, _ = _classify_semantic_text(
+        'DUPLEX RECEPTACLE - 20A 120V',
+        DEFAULT_SYMBOL_RULES,
+        ambiguity_margin=0.05,
+    )
+    assert cls_real is not None
+    assert cls_real[:2] == ('device', 'receptacle_duplex')

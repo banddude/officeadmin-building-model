@@ -6546,6 +6546,116 @@ def _nested_rectangle_sample(cluster: _VectorCluster) -> bool:
             and all(inside(point, strict=False) for mask in masks for point in mask.points_pt))
 
 
+def _cluster_has_closed_loop(cluster: _VectorCluster) -> bool:
+    """True when a cluster contains at least one closed path or closed cycle of >=3 edges."""
+    for vector in cluster.vectors:
+        pts = vector.points_pt
+        if vector.closed and len(pts) >= 3:
+            return True
+        if len(pts) >= 4 and _distance_pt(*pts[0], *pts[-1]) <= 0.15:
+            return True
+    nodes: list[tuple[float, float]] = []
+    buckets: dict[tuple[int, int], list[int]] = {}
+    tol = 0.15
+    inv_tol = 1.0 / tol
+
+    def _node_id(pt: tuple[float, float]) -> int:
+        gx = int(math.floor(pt[0] * inv_tol))
+        gy = int(math.floor(pt[1] * inv_tol))
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for idx in buckets.get((gx + dx, gy + dy), ()):
+                    if _distance_pt(*nodes[idx], *pt) <= tol:
+                        return idx
+        idx = len(nodes)
+        nodes.append(pt)
+        buckets.setdefault((gx, gy), []).append(idx)
+        return idx
+
+    adj: dict[int, set[int]] = {}
+    edge_count = 0
+    for vector in cluster.vectors:
+        pts = vector.points_pt
+        for i in range(len(pts) - 1):
+            u = _node_id(pts[i])
+            v = _node_id(pts[i + 1])
+            if u == v:
+                continue
+            if v not in adj.get(u, ()):
+                adj.setdefault(u, set()).add(v)
+                adj.setdefault(v, set()).add(u)
+                edge_count += 1
+    if edge_count < 3:
+        return False
+    visited: set[int] = set()
+    components = 0
+    for node in adj:
+        if node in visited:
+            continue
+        components += 1
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            stack.extend(adj[cur] - visited)
+    return edge_count > len(visited) - components
+
+
+def _is_simple_closed_rectangle_cluster(cluster: _VectorCluster) -> bool:
+    """True when a cluster is a single simple 4-sided closed rectangle (1 closed path or 4 orthogonal edges)."""
+    non_white = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
+    if not non_white:
+        return False
+    if len(non_white) == 1:
+        v = non_white[0]
+        if _vector_contains_bezier(v):
+            return False
+        pts = list(v.points_pt)
+        if len(pts) == 5 and _distance_pt(*pts[0], *pts[-1]) <= 0.15:
+            pts.pop()
+        elif not v.closed or len(pts) != 4:
+            return False
+        if len(pts) != 4:
+            return False
+        edges = [(pts[(i + 1) % 4][0] - pts[i][0], pts[(i + 1) % 4][1] - pts[i][1]) for i in range(4)]
+        lens = [math.hypot(*e) for e in edges]
+        if min(lens) <= 1e-6:
+            return False
+        return all(abs(edges[i][0] * edges[(i + 1) % 4][0] + edges[i][1] * edges[(i + 1) % 4][1]) <= 0.05 * lens[i] * lens[(i + 1) % 4] for i in range(4))
+    if len(non_white) == 4 and all(not v.closed and len(v.points_pt) == 2 and not _vector_contains_bezier(v) for v in non_white):
+        nodes: list[tuple[float, float]] = []
+
+        def _nid(pt: tuple[float, float]) -> int:
+            for idx, ex in enumerate(nodes):
+                if _distance_pt(*ex, *pt) <= 0.15:
+                    return idx
+            nodes.append(pt)
+            return len(nodes) - 1
+
+        adj: dict[int, list[int]] = {}
+        for v in non_white:
+            u = _nid(v.points_pt[0])
+            w = _nid(v.points_pt[1])
+            if u == w:
+                return False
+            adj.setdefault(u, []).append(w)
+            adj.setdefault(w, []).append(u)
+        if len(nodes) != 4 or any(len(nbrs) != 2 for nbrs in adj.values()):
+            return False
+        for u, (n1, n2) in adj.items():
+            e1 = (nodes[n1][0] - nodes[u][0], nodes[n1][1] - nodes[u][1])
+            e2 = (nodes[n2][0] - nodes[u][0], nodes[n2][1] - nodes[u][1])
+            l1, l2 = math.hypot(*e1), math.hypot(*e2)
+            if l1 <= 1e-6 or l2 <= 1e-6:
+                return False
+            if abs(e1[0] * e2[0] + e1[1] * e2[1]) > 0.05 * l1 * l2:
+                return False
+        return True
+    return False
+
+
 def _is_disconnected_parallel_open_segments(cluster: _VectorCluster) -> bool:
     """True when a cluster consists solely of >=2 disconnected roughly-parallel open 2-point segments.
 
@@ -6637,6 +6747,11 @@ def _cluster_match_score(
     if (
         _is_disconnected_parallel_open_segments(cluster)
         != _is_disconnected_parallel_open_segments(prototype)
+    ):
+        return 0.0
+    if (
+        _is_simple_closed_rectangle_cluster(prototype)
+        and not _cluster_has_closed_loop(cluster)
     ):
         return 0.0
     if cluster.shape_signature == prototype.shape_signature:

@@ -223,3 +223,62 @@ def test_curved_homerun_stems_resolve_parallel_circuits_without_false_devices() 
     assert len(model.circuits) == 2
     assert unresolved == []
     assert sorted(c.name for c in model.circuits) == ["P1 1", "P1 3"]
+
+
+def test_trace_curved_homerun_stem_ids_traces_single_multipoint_curved_polyline() -> None:
+    arrow_vecs = _segmented_arrowhead("hr_mp", 1, 200.0, 200.0)
+    # Single open 11-vertex smooth curved polyline touching the arrowhead base
+    arc_pts: list[tuple[float, float]] = [(200.0, 191.0)]
+    cx, cy = 200.0, 191.0
+    angle = -math.pi / 2.0
+    for _ in range(10):
+        angle += math.radians(5.0)
+        cx += 2.0 * math.cos(angle)
+        cy += 2.0 * math.sin(angle)
+        arc_pts.append((cx, cy))
+    multipoint_stem = PdfVectorPathObservation(
+        element_id="hr_mp_stem",
+        page=1,
+        points_pt=tuple(arc_pts),
+        closed=False,
+    )
+    # Closed polygon touching arrowhead -> must not be excluded
+    closed_poly = PdfVectorPathObservation(
+        element_id="closed_poly",
+        page=1,
+        points_pt=(
+            (200.0, 191.0),
+            (204.0, 185.0),
+            (210.0, 180.0),
+            (216.0, 178.0),
+            (210.0, 188.0),
+            (200.0, 191.0),
+        ),
+        closed=True,
+    )
+    # Sharp 90-degree polyline touching arrowhead -> must not be excluded
+    sharp_poly = PdfVectorPathObservation(
+        element_id="sharp_poly",
+        page=1,
+        points_pt=(
+            (200.0, 191.0),
+            (200.0, 185.0),
+            (200.0, 179.0),
+            (212.0, 179.0),
+            (218.0, 179.0),
+        ),
+        closed=False,
+    )
+    # Smooth curved polyline far from any arrowhead -> must not be excluded
+    distant_stem = PdfVectorPathObservation(
+        element_id="distant_stem",
+        page=1,
+        points_pt=tuple((px + 120.0, py) for px, py in arc_pts),
+        closed=False,
+    )
+    all_vecs = arrow_vecs + [multipoint_stem, closed_poly, sharp_poly, distant_stem]
+    seg_arrows, seg_ids = _detect_segmented_homerun_arrowheads(all_vecs, excluded_ids=set())
+    assert len(seg_arrows) == 1
+
+    traced = _trace_curved_homerun_stem_ids(all_vecs, seg_arrows, excluded_ids=seg_ids)
+    assert traced == {"hr_mp_stem"}

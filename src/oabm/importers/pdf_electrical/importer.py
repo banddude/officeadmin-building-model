@@ -3526,6 +3526,65 @@ def _trace_curved_homerun_stem_ids(
     if not homerun_arrowheads:
         return set()
 
+    traced_ids: set[str] = set()
+    # Also recognize single open multi-point curved homerun polylines (e.g.
+    # 5+ vertex spline/arc polylines) whose endpoint touches a detected
+    # homerun arrowhead so they are not merged into adjacent device clusters.
+    ah_cell = 8.0
+    ah_grid: dict[tuple[int, int, int], list[PdfVectorPathObservation]] = {}
+    for arrow in homerun_arrowheads:
+        for apt in arrow.points_pt:
+            akey = (
+                arrow.page,
+                int(math.floor(apt[0] / ah_cell)),
+                int(math.floor(apt[1] / ah_cell)),
+            )
+            ah_grid.setdefault(akey, []).append(arrow)
+
+    min_multi_chord = max(min_chord_pt, 10.0)
+    for vector in vectors:
+        pts = vector.points_pt
+        if (
+            vector.closed
+            or vector.element_id in excluded_ids
+            or len(pts) < min_chain_segments + 1
+        ):
+            continue
+        p0, p1 = pts[0], pts[-1]
+        if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < min_multi_chord:
+            continue
+        near_arrows: list[PdfVectorPathObservation] = []
+        seen_ah: set[str] = set()
+        for end_pt in (p0, p1):
+            cx, cy = int(math.floor(end_pt[0] / ah_cell)), int(math.floor(end_pt[1] / ah_cell))
+            for ox in (-1, 0, 1):
+                for oy in (-1, 0, 1):
+                    for arrow in ah_grid.get((vector.page, cx + ox, cy + oy), ()):
+                        if arrow.element_id not in seen_ah:
+                            seen_ah.add(arrow.element_id)
+                            near_arrows.append(arrow)
+        if not near_arrows:
+            continue
+        touches_arrow = any(
+            _arrowhead_touches_path(arrow, vector, tolerance_pt=seed_tolerance_pt)
+            for arrow in near_arrows
+        )
+        if not touches_arrow:
+            continue
+        smooth = True
+        for i in range(1, len(pts) - 1):
+            ux, uy = pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]
+            vx, vy = pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]
+            denom = math.hypot(ux, uy) * math.hypot(vx, vy)
+            if denom <= 1e-9:
+                continue
+            ang = math.degrees(math.acos(max(-1.0, min(1.0, (ux * vx + uy * vy) / denom))))
+            if ang > max_turn_deg:
+                smooth = False
+                break
+        if smooth:
+            traced_ids.add(vector.element_id)
+
     cands: list[tuple[PdfVectorPathObservation, tuple[float, float], tuple[float, float]]] = []
     for vector in vectors:
         if (
@@ -3539,7 +3598,7 @@ def _trace_curved_homerun_stem_ids(
         if 0.05 <= length <= max_segment_length_pt:
             cands.append((vector, p0, p1))
     if not cands:
-        return set()
+        return traced_ids
 
     v_cell = 0.5
     v_grid: dict[tuple[int, int, int], list[tuple[int, int, tuple[float, float]]]] = {}
@@ -3564,7 +3623,6 @@ def _trace_curved_homerun_stem_ids(
                         out.append((idx, end_i))
         return out
 
-    traced_ids: set[str] = set()
     for arrow in homerun_arrowheads:
         cand_indices: set[int] = set()
         for apt in arrow.points_pt:

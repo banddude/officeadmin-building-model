@@ -7291,7 +7291,12 @@ def _match_cluster_to_legend_entries(
                 item[4].prototype.geometry_key,
             ),
         )[0]
-        if winner[0] >= _GLYPH_MATCH_SCORE_MIN:
+        has_competing_device = any(item[4].entity_kind != "equipment" for item in near)
+        if winner[0] >= _GLYPH_MATCH_SCORE_MIN and not (
+            winner[4].entity_kind == "equipment"
+            and has_competing_device
+            and winner[0] < _GLYPH_MATCH_STRONG_SCORE
+        ):
             diagnostics["tie_breaker"] = "differentiating-stroke-count"
             diagnostics["selected_type"] = winner[4].canonical_type
             diagnostics["selected_score"] = winner[0]

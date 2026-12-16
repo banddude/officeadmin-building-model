@@ -564,3 +564,66 @@ def test_prose_note_callout_leader_detected_and_explicit_circuit_preserved() -> 
         )
         is False
     )
+
+
+def test_cross_kind_equipment_tie_breaker_fails_closed_below_strong_score() -> None:
+    from oabm.importers.pdf_electrical import PdfTextObservation
+    from oabm.importers.pdf_electrical.importer import (
+        _LegendEntry,
+        _LegendRegion,
+        _match_cluster_to_legend_entries,
+    )
+
+    region = _LegendRegion(
+        page=1,
+        method='title-match',
+        rows=(),
+        heading=None,
+        confidence=0.95,
+    )
+    # Equipment prototype: 24x8 rectangle with 4 strokes
+    equip_proto = _make_cluster(0.0, 0.0, 24.0, 8.0, 4, 'proto_panel')
+    # Device prototype: 18x10 rectangle with 12 strokes
+    dev_proto = _make_cluster(0.0, 40.0, 18.0, 10.0, 12, 'proto_dev')
+    equip_entry = _LegendEntry(
+        entity_kind='equipment',
+        canonical_type='panelboard',
+        confidence=0.95,
+        prototype=equip_proto,
+        label=PdfTextObservation(
+            element_id='p1:text:eq', page=1, text='PANELBOARD', x_pt=40.0, y_pt=4.0
+        ),
+        region=region,
+    )
+    dev_entry = _LegendEntry(
+        entity_kind='device',
+        canonical_type='receptacle',
+        confidence=0.95,
+        prototype=dev_proto,
+        label=PdfTextObservation(
+            element_id='p1:text:dv', page=1, text='RECEPTACLE', x_pt=40.0, y_pt=44.0
+        ),
+        region=region,
+    )
+
+    # Ambiguous field cluster: 16x10 rectangle with 7 strokes -> near-tied between
+    # equipment (4 strokes, delta 3) and device (12 strokes, delta 5) with score < 0.75.
+    # Stroke-count tie-breaker must fail closed instead of emitting a phantom panelboard.
+    field_cluster = _make_cluster(200.0, 200.0, 16.0, 10.0, 7, 'field_ambig')
+    matched, diag = _match_cluster_to_legend_entries(
+        field_cluster,
+        (equip_entry, dev_entry),
+    )
+    assert matched is None
+    assert diag.get('tie_breaker') is None
+    assert diag.get('reason') == 'tie within margin'
+
+    # A true panelboard match (identical geometry, score >= 0.75) still matches cleanly.
+    exact_panel = _make_cluster(300.0, 200.0, 24.0, 8.0, 4, 'field_panel')
+    matched_exact, _ = _match_cluster_to_legend_entries(
+        exact_panel,
+        (equip_entry, dev_entry),
+    )
+    assert matched_exact is not None
+    assert matched_exact.entity_kind == 'equipment'
+    assert matched_exact.canonical_type == 'panelboard'

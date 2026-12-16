@@ -395,3 +395,44 @@ def test_wall_mounted_closed_rectangle_rejects_open_loop_cluster() -> None:
         shape_signature='sig:open_arc_cluster',
     )
     assert _cluster_match_score(open_cluster, proto) == 0.0
+
+
+def test_mid_stroke_prototype_rejects_excessive_cluster_stroke_count() -> None:
+    """A 7-to-9-stroke prototype must not match a cluster with >5x as many strokes."""
+    proto_vecs = tuple(
+        PdfVectorPathObservation(
+            element_id=f'midp:v{i}',
+            page=1,
+            points_pt=((float(i), 0.0), (float(i), 10.0)),
+            closed=False,
+            metadata={'paint_operator': 'S'},
+        )
+        for i in range(8)
+    )
+    proto = _VectorCluster(
+        page=1,
+        bbox_pt=(0.0, 0.0, 8.0, 10.0),
+        center_pt=(4.0, 5.0),
+        geometry_key='gk:mid_stroke_proto',
+        vectors=proto_vecs,
+        shape_signature='sig:mid_stroke_proto',
+    )
+    dense_vecs = tuple(
+        PdfVectorPathObservation(
+            element_id=f'densec:v{i}',
+            page=1,
+            points_pt=((100.0 + (i % 8), 50.0), (100.0 + (i % 8), 60.0)),
+            closed=False,
+            metadata={'paint_operator': 'S'},
+        )
+        for i in range(45)
+    )
+    dense_cluster = _VectorCluster(
+        page=1,
+        bbox_pt=(100.0, 50.0, 108.0, 60.0),
+        center_pt=(104.0, 55.0),
+        geometry_key='gk:dense_cluster_45',
+        vectors=dense_vecs,
+        shape_signature='sig:dense_cluster_45',
+    )
+    assert _cluster_match_score(dense_cluster, proto) == 0.0

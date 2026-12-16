@@ -3,6 +3,7 @@ from __future__ import annotations
 from oabm.importers.pdf_electrical.importer import (
     _VectorCluster,
     _cluster_match_score,
+    _has_closed_rectangle_outline,
 )
 from oabm.importers.pdf_electrical import PdfVectorPathObservation
 
@@ -166,3 +167,82 @@ def test_simple_closed_rectangle_rejects_open_scurve_glyph() -> None:
 
     assert _cluster_match_score(open_glyph, rect_prototype) == 0.0
     assert _cluster_match_score(closed_box_candidate, rect_prototype) > 0.8
+
+
+def test_hatched_closed_rectangle_rejects_high_segment_text_cluster() -> None:
+    """A hatched closed-rectangle prototype must not match dense stroked-text clusters."""
+    outer = PdfVectorPathObservation(
+        element_id='hrect:outer',
+        page=1,
+        points_pt=((0.0, 0.0), (24.0, 0.0), (24.0, 8.0), (0.0, 8.0)),
+        closed=True,
+    )
+    hatches = tuple(
+        PdfVectorPathObservation(
+            element_id=f'hrect:h{i}',
+            page=1,
+            points_pt=((3.0 + i * 3.0, 0.0), (6.0 + i * 3.0, 8.0)),
+            closed=False,
+        )
+        for i in range(6)
+    )
+    proto = _VectorCluster(
+        page=1,
+        bbox_pt=(0.0, 0.0, 24.0, 8.0),
+        center_pt=(12.0, 4.0),
+        geometry_key='gk:hatched_proto',
+        vectors=(outer, *hatches),
+        shape_signature='sig:hatched_proto',
+    )
+    assert _has_closed_rectangle_outline(proto) is True
+
+    # Similar hatched rectangle candidate still matches strongly.
+    cand_outer = PdfVectorPathObservation(
+        element_id='hcand:outer',
+        page=1,
+        points_pt=((100.0, 50.0), (124.0, 50.0), (124.0, 58.0), (100.0, 58.0)),
+        closed=True,
+    )
+    cand_hatches = tuple(
+        PdfVectorPathObservation(
+            element_id=f'hcand:h{i}',
+            page=1,
+            points_pt=((103.0 + i * 3.0, 50.0), (106.0 + i * 3.0, 58.0)),
+            closed=False,
+        )
+        for i in range(6)
+    )
+    matching_cand = _VectorCluster(
+        page=1,
+        bbox_pt=(100.0, 50.0, 124.0, 58.0),
+        center_pt=(112.0, 54.0),
+        geometry_key='gk:hatched_cand',
+        vectors=(cand_outer, *cand_hatches),
+        shape_signature='sig:hatched_cand',
+    )
+    assert _cluster_match_score(matching_cand, proto) > 0.8
+
+    # Dense curved multi-stroke text-like cluster inside the same bounding box is rejected.
+    text_vecs = tuple(
+        PdfVectorPathObservation(
+            element_id=f'txt:g{g}',
+            page=1,
+            points_pt=tuple(
+                (200.0 + g * 4.0 + 1.5 * (k % 2), 50.0 + k * 0.5)
+                for k in range(12)
+            ),
+            closed=False,
+        )
+        for g in range(6)
+    )
+    xs = [pt[0] for vec in text_vecs for pt in vec.points_pt]
+    ys = [pt[1] for vec in text_vecs for pt in vec.points_pt]
+    dense_text_cluster = _VectorCluster(
+        page=1,
+        bbox_pt=(min(xs), min(ys), max(xs), max(ys)),
+        center_pt=((min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0),
+        geometry_key='gk:dense_text',
+        vectors=text_vecs,
+        shape_signature='sig:dense_text',
+    )
+    assert _cluster_match_score(dense_text_cluster, proto) == 0.0

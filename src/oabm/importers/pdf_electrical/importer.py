@@ -6762,7 +6762,9 @@ def _cluster_match_score(
             return 0.0
     p_strokes = len(prototype.vectors)
     c_strokes = len(cluster.vectors)
-    if p_strokes >= 10 and (c_strokes <= 4 or c_strokes > p_strokes * 5):
+    if p_strokes >= 7 and c_strokes > p_strokes * 5:
+        return 0.0
+    if p_strokes >= 10 and c_strokes <= 4:
         return 0.0
     if p_strokes >= 20 and c_strokes * 4 < p_strokes:
         return 0.0

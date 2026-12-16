@@ -140,3 +140,35 @@ def test_wrapped_reference_and_title_block_do_not_emit_false_schedule_diagnostic
         item.get("reason_code") == "lighting_schedule_header_not_confirmed"
         for item in problems
     )
+
+
+def test_wrapped_prose_note_mentioning_fixture_schedule_is_not_heading() -> None:
+    wrapped_paren = PdfTextObservation(
+        element_id="p1:text:prose1",
+        page=1,
+        text="LIGHTING FIXTURE SCHEDULE). A SUFFIX CODE BESIDE ANY TAG DENOTES DIMMING CONTROL (SEE GENERAL",
+        x_pt=200.0,
+        y_pt=500.0,
+        font_size_pt=8.0,
+    )
+    assert _lighting_heading_kind(wrapped_paren) is None
+
+    multi_sentence = PdfTextObservation(
+        element_id="p1:text:prose2",
+        page=1,
+        text="CHECK LUMINAIRE SCHEDULE. FIELD CREW MUST CONFIRM TRIM STYLE",
+        x_pt=200.0,
+        y_pt=480.0,
+        font_size_pt=8.0,
+    )
+    assert _lighting_heading_kind(multi_sentence) is None
+
+    numbered_heading = PdfTextObservation(
+        element_id="p1:text:hdr1",
+        page=1,
+        text="1) LIGHTING FIXTURE SCHEDULE",
+        x_pt=200.0,
+        y_pt=460.0,
+        font_size_pt=12.0,
+    )
+    assert _lighting_heading_kind(numbered_heading) == "fixture_schedule"

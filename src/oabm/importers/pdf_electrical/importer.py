@@ -11287,13 +11287,22 @@ def _lighting_heading_kind(
     *,
     allow_rcp_legend: bool = True,
 ) -> str | None:
-    if observation.text.strip().endswith("."):
+    raw = observation.text.strip()
+    if raw.endswith("."):
+        return None
+    # Reject wrapped prose continuations (unmatched closing parenthesis after a
+    # word, or internal sentence-ending punctuation) and long prose notes.
+    if re.match(r"^[^()]*[A-Za-z]{2,}\)", raw):
+        return None
+    if re.search(r"(?:\)\.|[A-Za-z]{2,}\.)\s+[A-Za-z]", raw):
         return None
     normalized = _normalize_legend_alias(observation.text)
+    if len(normalized.split()) > 10:
+        return None
     if re.match(r"^(?:REFER\s+TO|SEE|PER)\b", normalized):
         return None
     if re.search(
-        r"\b(?:(?:ON|AT|PER|SEE)\s+SHEET|REFER\s+TO|FOR\s+ADDITIONAL)\b",
+        r"\b(?:(?:ON|AT|PER|SEE)\s+SHEET|SEE\s+GENERAL|REFER\s+TO|FOR\s+ADDITIONAL)\b",
         normalized,
     ):
         return None

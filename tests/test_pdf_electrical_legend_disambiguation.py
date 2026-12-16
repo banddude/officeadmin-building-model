@@ -82,3 +82,70 @@ def test_commercial_legend_symbol_rules_preserve_higher_priority_guards() -> Non
         )
         assert classification is not None
         assert classification[1] == expected_type, f"{label!r} -> {classification!r}"
+
+
+def test_text_coded_legend_glyphs_disambiguate_identical_circles() -> None:
+    import math
+    from oabm.importers.pdf_electrical import (
+        ElectricalPdfImporter,
+        PdfElectricalDocument,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+
+    def circle_points(
+        cx: float, cy: float, r: float = 5.0, n: int = 16
+    ) -> tuple[tuple[float, float], ...]:
+        pts = [
+            (
+                round(cx + r * math.cos(2 * math.pi * i / n), 2),
+                round(cy + r * math.sin(2 * math.pi * i / n), 2),
+            )
+            for i in range(n)
+        ]
+        pts.append(pts[0])
+        return tuple(pts)
+
+    texts = (
+        # Page 1: dedicated symbols list with two identical circles distinguished by interior codes
+        PdfTextObservation("p1:t0", 1, "E-0.1", 820.0, 40.0),
+        PdfTextObservation("p1:t1", 1, "SYMBOLS LIST", 780.0, 90.0),
+        PdfTextObservation("p1:t2", 1, "POWER SYMBOLS", 100.0, 500.0),
+        PdfTextObservation("p1:t3", 1, "J", 98.5, 468.5),
+        PdfTextObservation("p1:t4", 1, "WALL/CEILING MOUNTED JUNCTION BOX", 140.0, 470.0),
+        PdfTextObservation("p1:t5", 1, "OS", 96.5, 438.5),
+        PdfTextObservation("p1:t6", 1, "CEILING MOUNTED OCCUPANCY SENSOR", 140.0, 440.0),
+        # Page 2: plan sheet referencing E-0.1 with one isolated 'J', one wire-touched 'OS', and one bare circle
+        PdfTextObservation("p2:t0", 2, "E-2.0", 820.0, 40.0),
+        PdfTextObservation("p2:t1", 2, "POWER PLAN", 780.0, 90.0),
+        PdfTextObservation("p2:t2", 2, "SEE SYMBOLS ON SHEET E-0.1", 100.0, 520.0),
+        PdfTextObservation("p2:t3", 2, "J", 218.5, 318.5),
+        PdfTextObservation("p2:t4", 2, "OS", 316.5, 318.5),
+    )
+    vectors = (
+        # Legend prototypes (identical 10x10 circles)
+        PdfVectorPathObservation("p1:v1", 1, circle_points(100.0, 470.0), closed=True),
+        PdfVectorPathObservation("p1:v2", 1, circle_points(100.0, 440.0), closed=True),
+        # Field instances on page 2
+        PdfVectorPathObservation("p2:v1", 2, circle_points(220.0, 320.0), closed=True),
+        PdfVectorPathObservation("p2:v2", 2, circle_points(320.0, 320.0), closed=False),
+        # Long branch wire touching the 'OS' circle so normal glyph clustering drops it
+        PdfVectorPathObservation("p2:v3", 2, ((325.0, 320.0), (460.0, 320.0)), closed=False),
+        # Bare circle without interior code (must stay unresolved)
+        PdfVectorPathObservation("p2:v4", 2, circle_points(220.0, 220.0), closed=True),
+    )
+    doc = PdfElectricalDocument(
+        source_id="fixture:text-coded-legend-circles",
+        page_count=2,
+        texts=texts,
+        vectors=vectors,
+    )
+    model = ElectricalPdfImporter().import_document(doc)
+    device_types = sorted(device.device_type for device in model.electrical_devices)
+    assert device_types == ["junction_box", "occupancy_sensor"], device_types
+    unresolved_legend = [
+        obs
+        for obs in model.attributes["pdf_electrical"]["unresolved_observations"]
+        if obs.get("kind") == "legend_glyph"
+    ]
+    assert unresolved_legend == []

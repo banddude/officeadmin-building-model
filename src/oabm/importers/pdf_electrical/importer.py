@@ -6800,6 +6800,15 @@ def _cluster_match_score(
         )
         if p_segs <= 20 and c_segs >= max(40, p_segs * 4):
             return 0.0
+        p_nw = [v for v in prototype.vectors if not _is_white_paint_vector(v)]
+        c_nw = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
+        if (
+            p_nw
+            and c_nw
+            and all(_paint_family(v) == "stroke" for v in p_nw)
+            and all(_paint_family(v) in ("fill", "fill-stroke") for v in c_nw)
+        ):
+            return 0.0
     if cluster.shape_signature == prototype.shape_signature:
         return 1.0
 

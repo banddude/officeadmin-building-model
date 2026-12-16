@@ -246,3 +246,56 @@ def test_hatched_closed_rectangle_rejects_high_segment_text_cluster() -> None:
         shape_signature='sig:dense_text',
     )
     assert _cluster_match_score(dense_text_cluster, proto) == 0.0
+
+
+def test_stroke_only_hatched_rectangle_rejects_solid_filled_triangles() -> None:
+    """A stroke-only hatched rectangle prototype must not match solid-filled triangle bars."""
+    outer = PdfVectorPathObservation(
+        element_id='srect:outer',
+        page=1,
+        points_pt=((0.0, 0.0), (24.0, 0.0), (24.0, 8.0), (0.0, 8.0)),
+        closed=True,
+        metadata={'paint_operator': 'S'},
+    )
+    hatches = tuple(
+        PdfVectorPathObservation(
+            element_id=f'srect:h{i}',
+            page=1,
+            points_pt=((3.0 + i * 3.0, 0.0), (6.0 + i * 3.0, 8.0)),
+            closed=False,
+            metadata={'paint_operator': 'S'},
+        )
+        for i in range(6)
+    )
+    proto = _VectorCluster(
+        page=1,
+        bbox_pt=(0.0, 0.0, 24.0, 8.0),
+        center_pt=(12.0, 4.0),
+        geometry_key='gk:stroke_hatched_proto',
+        vectors=(outer, *hatches),
+        shape_signature='sig:stroke_hatched_proto',
+    )
+
+    tri_a = PdfVectorPathObservation(
+        element_id='solid:t0',
+        page=1,
+        points_pt=((100.0, 50.0), (124.0, 50.0), (124.0, 58.0)),
+        closed=True,
+        metadata={'paint_operator': 'B'},
+    )
+    tri_b = PdfVectorPathObservation(
+        element_id='solid:t1',
+        page=1,
+        points_pt=((100.0, 50.0), (124.0, 58.0), (100.0, 58.0)),
+        closed=True,
+        metadata={'paint_operator': 'B'},
+    )
+    solid_bar = _VectorCluster(
+        page=1,
+        bbox_pt=(100.0, 50.0, 124.0, 58.0),
+        center_pt=(112.0, 54.0),
+        geometry_key='gk:solid_bar',
+        vectors=(tri_a, tri_b),
+        shape_signature='sig:solid_bar',
+    )
+    assert _cluster_match_score(solid_bar, proto) == 0.0

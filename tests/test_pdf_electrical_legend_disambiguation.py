@@ -193,7 +193,7 @@ def test_annotation_code_matches_generic_junction_box_and_sensor_legend_rows() -
     )
     entries = (jb_entry, os_entry)
 
-    for code, expected in (("J", "junction_box"), ("JB", "junction_box"), ("OS", "occupancy_sensor")):
+    for code, expected in (("J", "junction_box"), ("JB", "junction_box"), ("OS", "occupancy_sensor"), ("VS", "occupancy_sensor"), ("VC", "occupancy_sensor")):
         sym = PdfSymbolObservation(
             element_id=f"p2:ann:{code}",
             page=2,
@@ -207,3 +207,29 @@ def test_annotation_code_matches_generic_junction_box_and_sensor_legend_rows() -
         assert matched is not None
         entry, _diag = matched
         assert entry is not None and entry.canonical_type == expected
+
+
+def test_ceiling_fan_and_smoke_detector_symbol_rules() -> None:
+    """Verify fan and room smoke rules do not collide with duct rules."""
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _classify_semantic_text,
+    )
+
+    def _check(label: str, want: str) -> list[dict[str, object]]:
+        res, ranked = _classify_semantic_text(
+            label,
+            DEFAULT_SYMBOL_RULES,
+            ambiguity_margin=0.08,
+        )
+        assert res is not None and (res[0], res[1]) == ("device", want)
+        return ranked
+
+    expected_fan = "ceiling_fan"
+    expected_smoke = "smoke_detector"
+    expected_duct = "duct_smoke_detector"
+    _check("CEILING FAN", expected_fan)
+    _check("PADDLE FAN", expected_fan)
+    _check("SMOKE DETECTOR", expected_smoke)
+    duct_ranked = _check("DUCT SMOKE DETECTOR", expected_duct)
+    assert "smoke_detector" not in {row["canonical_type"] for row in duct_ranked}

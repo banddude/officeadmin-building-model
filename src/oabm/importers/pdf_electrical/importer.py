@@ -6603,27 +6603,62 @@ def _cluster_has_closed_loop(cluster: _VectorCluster) -> bool:
     return edge_count > len(visited) - components
 
 
+def _is_closed_rectangle_vector(v: PdfVectorPathObservation) -> bool:
+    """True when a single vector path is a 4-sided orthogonal closed rectangle."""
+    if _vector_contains_bezier(v):
+        return False
+    pts = list(v.points_pt)
+    if len(pts) == 5 and _distance_pt(*pts[0], *pts[-1]) <= 0.15:
+        pts.pop()
+    elif not v.closed or len(pts) != 4:
+        return False
+    if len(pts) != 4:
+        return False
+    edges = [(pts[(i + 1) % 4][0] - pts[i][0], pts[(i + 1) % 4][1] - pts[i][1]) for i in range(4)]
+    lens = [math.hypot(*e) for e in edges]
+    if min(lens) <= 1e-6:
+        return False
+    return all(
+        abs(edges[i][0] * edges[(i + 1) % 4][0] + edges[i][1] * edges[(i + 1) % 4][1])
+        <= 0.05 * lens[i] * lens[(i + 1) % 4]
+        for i in range(4)
+    )
+
+
+def _has_closed_rectangle_outline(cluster: _VectorCluster) -> bool:
+    """True when a cluster is a closed rectangle or a closed rectangle with straight 2-point interior linework."""
+    if _is_simple_closed_rectangle_cluster(cluster):
+        return True
+    non_white = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
+    if len(non_white) < 2:
+        return False
+    cx0, cy0, cx1, cy1 = cluster.bbox_pt
+    cw = max(cx1 - cx0, 1e-6)
+    ch = max(cy1 - cy0, 1e-6)
+    outer_rect = None
+    for v in non_white:
+        if _is_closed_rectangle_vector(v):
+            xs = [pt[0] for pt in v.points_pt]
+            ys = [pt[1] for pt in v.points_pt]
+            if (max(xs) - min(xs)) >= 0.85 * cw and (max(ys) - min(ys)) >= 0.85 * ch:
+                outer_rect = v
+                break
+    if outer_rect is None:
+        return False
+    return all(
+        v is outer_rect
+        or (not v.closed and len(v.points_pt) == 2 and not _vector_contains_bezier(v))
+        for v in non_white
+    )
+
+
 def _is_simple_closed_rectangle_cluster(cluster: _VectorCluster) -> bool:
     """True when a cluster is a single simple 4-sided closed rectangle (1 closed path or 4 orthogonal edges)."""
     non_white = [v for v in cluster.vectors if not _is_white_paint_vector(v)]
     if not non_white:
         return False
     if len(non_white) == 1:
-        v = non_white[0]
-        if _vector_contains_bezier(v):
-            return False
-        pts = list(v.points_pt)
-        if len(pts) == 5 and _distance_pt(*pts[0], *pts[-1]) <= 0.15:
-            pts.pop()
-        elif not v.closed or len(pts) != 4:
-            return False
-        if len(pts) != 4:
-            return False
-        edges = [(pts[(i + 1) % 4][0] - pts[i][0], pts[(i + 1) % 4][1] - pts[i][1]) for i in range(4)]
-        lens = [math.hypot(*e) for e in edges]
-        if min(lens) <= 1e-6:
-            return False
-        return all(abs(edges[i][0] * edges[(i + 1) % 4][0] + edges[i][1] * edges[(i + 1) % 4][1]) <= 0.05 * lens[i] * lens[(i + 1) % 4] for i in range(4))
+        return _is_closed_rectangle_vector(non_white[0])
     if len(non_white) == 4 and all(not v.closed and len(v.points_pt) == 2 and not _vector_contains_bezier(v) for v in non_white):
         nodes: list[tuple[float, float]] = []
 
@@ -6754,6 +6789,17 @@ def _cluster_match_score(
         and not _cluster_has_closed_loop(cluster)
     ):
         return 0.0
+    if _has_closed_rectangle_outline(prototype):
+        p_segs = sum(
+            len(v.points_pt) if (v.closed and len(v.points_pt) >= 3) else max(0, len(v.points_pt) - 1)
+            for v in prototype.vectors
+        )
+        c_segs = sum(
+            len(v.points_pt) if (v.closed and len(v.points_pt) >= 3) else max(0, len(v.points_pt) - 1)
+            for v in cluster.vectors
+        )
+        if p_segs <= 20 and c_segs >= max(40, p_segs * 4):
+            return 0.0
     if cluster.shape_signature == prototype.shape_signature:
         return 1.0
 

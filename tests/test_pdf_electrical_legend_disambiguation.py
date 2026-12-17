@@ -475,3 +475,63 @@ def test_daylight_sensor_horn_strobe_and_wap_legend_and_code_rules() -> None:
         sym = PdfSymbolObservation(element_id=f"p1:s_{code}", page=1, name=code, x_pt=200.0, y_pt=200.0, source_kind="annotation:square", metadata={"contents": code})
         res = _annotation_code_legend_match(sym, entries)
         assert res is not None and res[0] is not None and res[0].canonical_type == expected, f"{code} -> {res}"
+
+
+def test_ruled_frame_co_symbol_requires_shared_interior_code() -> None:
+    """An uncoded legend row inside a ruled frame must not register an adjacent
+    uncoded cluster to its left as a co-symbol prototype."""
+    from oabm.importers.pdf_electrical import (
+        ElectricalPdfImporter,
+        PdfElectricalDocument,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+
+    def _rect(eid: str, x0: float, y0: float, x1: float, y1: float) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)),
+            closed=True,
+        )
+
+    def _triangle(eid: str, x0: float, y0: float, w: float, h: float) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x0, y0), (x0 + w, y0), (x0 + w / 2.0, y0 + h), (x0, y0)),
+            closed=True,
+        )
+
+    vectors = [
+        # Ruled legend frame
+        _rect("p1:v_frame", 10.0, 10.0, 260.0, 140.0),
+        # Row 1: uncoded square prototype for RECESSED DOWNLIGHT, plus a stray uncoded triangle to its left
+        _triangle("p1:v_stray", 20.0, 90.0, 10.0, 10.0),
+        _rect("p1:v_lum_proto", 50.0, 90.0, 62.0, 102.0),
+        # Row 2: uncoded DUPLEX RECEPTACLE prototype (diamond/circle-like 5-pt polygon)
+        PdfVectorPathObservation(
+            element_id="p1:v_rec_proto",
+            page=1,
+            points_pt=((50.0, 50.0), (62.0, 50.0), (65.0, 56.0), (56.0, 62.0), (47.0, 56.0), (50.0, 50.0)),
+            closed=True,
+        ),
+        # Field instances: one genuine luminaire square, one triangle matching the stray cluster
+        _rect("p1:v_field_lum", 400.0, 300.0, 412.0, 312.0),
+        _triangle("p1:v_field_stray", 460.0, 300.0, 10.0, 10.0),
+    ]
+    texts = [
+        PdfTextObservation(element_id="p1:t_hdr", page=1, text="ELECTRICAL LEGEND", x_pt=20.0, y_pt=126.0),
+        PdfTextObservation(element_id="p1:t_r1", page=1, text="RECESSED DOWNLIGHT", x_pt=75.0, y_pt=95.0),
+        PdfTextObservation(element_id="p1:t_r2", page=1, text="DUPLEX RECEPTACLE", x_pt=75.0, y_pt=55.0),
+    ]
+    doc = PdfElectricalDocument(
+        source_id="synthetic_co_symbol_uncoded.pdf",
+        page_count=1,
+        texts=tuple(texts),
+        vectors=tuple(vectors),
+    )
+    bm = ElectricalPdfImporter().import_document(doc)
+    # Only the genuine luminaire square should match; the stray triangle must NOT be registered as luminaire
+    types = [d.device_type for d in bm.electrical_devices]
+    assert types == ["luminaire"], f"expected single luminaire, got {types}"

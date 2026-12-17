@@ -15062,6 +15062,8 @@ def _recognize_legend_shapes(
             primary = row.cluster
             primary_interior = _cluster_interior_code(primary.bbox_pt, page_texts)
             primary_code = primary_interior[0] if primary_interior is not None else None
+            if primary_code is None:
+                continue
             entity_kind, canonical_type, confidence = row.classification
             for candidate in page_clusters:
                 cand_key = (candidate.page, candidate.geometry_key)
@@ -15078,9 +15080,7 @@ def _recognize_legend_shapes(
                     continue
                 cand_interior = _cluster_interior_code(candidate.bbox_pt, page_texts)
                 cand_code = cand_interior[0] if cand_interior is not None else None
-                if primary_code is not None and cand_code != primary_code:
-                    continue
-                if primary_code is None and cand_code is not None:
+                if cand_code != primary_code:
                     continue
                 prototype_geometry_keys.add(cand_key)
                 if cand_interior is not None:

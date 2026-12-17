@@ -810,3 +810,39 @@ def test_failed_homerun_consumes_adjacent_circuit_annotation() -> None:
     }
     assert "arrow_not_associated_to_device" in homerun_reasons
     assert "branch_run_not_isolated" in homerun_reasons
+
+
+def test_self_closed_stroked_arrowhead_outline_does_not_seed_false_homerun() -> None:
+    """Stroked self-closed 4-point arrowhead outlines (closed=False, pts[0]==pts[-1]) must not form circuit vectors."""
+    doc = PdfElectricalDocument(
+        source_id="synthetic-self-closed-arrowhead-outline",
+        page_count=1,
+        texts=(
+            PdfTextObservation("p1:t_title", 1, "POWER PLAN", 40.0, 760.0),
+            PdfTextObservation("p1:t_panel", 1, "PANEL LP", 80.0, 680.0),
+            PdfTextObservation("p1:t_rec", 1, "REC-1", 260.0, 500.0),
+            PdfTextObservation("p1:t_tag", 1, "LP-3", 280.0, 500.0),
+        ),
+        vectors=(
+            # Filled arrowhead triangle
+            PdfVectorPathObservation(
+                element_id="p1:v_fill_arrow",
+                page=1,
+                points_pt=((288.0, 500.0), (296.0, 502.5), (296.0, 497.5)),
+                closed=True,
+                metadata={"paint_operator": "f", "fill_gray": 0.0},
+            ),
+            # Coincident stroked outline drawn without PDF closepath (closed=False, pts[0] == pts[-1])
+            PdfVectorPathObservation(
+                element_id="p1:v_stroke_arrow",
+                page=1,
+                points_pt=((288.0, 500.0), (296.0, 502.5), (296.0, 497.5), (288.0, 500.0)),
+                closed=False,
+                metadata={"paint_operator": "S", "stroke_gray": 0.0, "line_width_pt": 1.2},
+            ),
+        ),
+    )
+    model = import_document(doc)
+    unresolved = model.attributes.get("pdf_electrical", {}).get("unresolved_circuits", [])
+    assert unresolved == [], unresolved
+    assert {c.circuit_number for c in model.circuits} == {"3"}

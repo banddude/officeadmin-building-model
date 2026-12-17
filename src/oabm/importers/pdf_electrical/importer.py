@@ -17983,6 +17983,16 @@ class ElectricalPdfImporter:
             if vector.element_id not in homerun_arrowhead_ids
             and vector.element_id not in screened_background_ids
             and not vector.closed
+            and not (
+                len(vector.points_pt) >= 4
+                and _distance_pt(
+                    vector.points_pt[0][0],
+                    vector.points_pt[0][1],
+                    vector.points_pt[-1][0],
+                    vector.points_pt[-1][1],
+                )
+                <= 1e-3
+            )
             and not _vector_contains_bezier(vector)
             and vector.element_id not in vector_symbol_ids
             and vector.element_id not in circuit_glyph_exclusions

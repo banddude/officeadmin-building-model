@@ -9145,6 +9145,12 @@ def _annotation_code_legend_match(
                 ],
             }
 
+    # Pure numeric annotation contents (such as switch-way subscripts like "3"
+    # or rating callouts like "20") must not match incidental numbers embedded
+    # in legend descriptions (for example "3 SONES MAX" or "20 AMP").
+    if not any(ch.isalpha() for ch in normalized_code):
+        return None
+
     verbatim: list[_LegendEntry] = []
     code_pattern = re.compile(
         rf"(?<![A-Z0-9]){re.escape(normalized_code)}(?![A-Z0-9])"

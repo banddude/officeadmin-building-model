@@ -9761,8 +9761,26 @@ def _legend_row_candidates(
         ]
     ] = []
     merged_texts, fragment_source_ids = _merge_inline_legend_fragments(texts)
+    clusters_by_page: dict[int, list[_VectorCluster]] = {}
+    for cluster in clusters:
+        clusters_by_page.setdefault(cluster.page, []).append(cluster)
+
+    def _is_interior_glyph_code(obs: PdfTextObservation) -> bool:
+        token = "".join(obs.text.split()).upper()
+        if not _INTERIOR_GLYPH_CODE_RE.fullmatch(token):
+            return False
+        for cluster in clusters_by_page.get(obs.page, ()):
+            x0, y0, x1, y1 = cluster.bbox_pt
+            if x0 - 1.5 <= obs.x_pt <= x1 + 1.5 and y0 - 1.5 <= obs.y_pt <= y1 + 1.5:
+                return True
+        return False
+
     blocks = _legend_label_blocks(
-        [label for label in merged_texts if _is_short_legend_label(label)],
+        [
+            label
+            for label in merged_texts
+            if _is_short_legend_label(label) and not _is_interior_glyph_code(label)
+        ],
         clusters,
     )
     for block in blocks:
@@ -14990,6 +15008,67 @@ def _recognize_legend_shapes(
     texts_by_page: dict[int, list[PdfTextObservation]] = {}
     for text in texts:
         texts_by_page.setdefault(text.page, []).append(text)
+
+    # Multi-symbol legend rows inside ruled frames (for example wall/ceiling
+    # variants drawn side by side in the symbol column to the left of one
+    # description label) leave the left-hand variant unclaimed by 1:1 row
+    # pairing. Register such same-row co-symbol clusters under the row's
+    # classification, preserving any interior glyph code so coded co-symbols
+    # cannot cross-match uncoded field glyphs.
+    clusters_by_page_all: dict[int, list[_VectorCluster]] = {}
+    for cluster in clusters:
+        clusters_by_page_all.setdefault(cluster.page, []).append(cluster)
+    for region in regions:
+        if region.table_bbox_pt is None:
+            continue
+        fx0, fy0, fx1, fy1 = region.table_bbox_pt
+        page_texts = texts_by_page.get(region.page, ())
+        page_clusters = clusters_by_page_all.get(region.page, ())
+        for row in region.rows:
+            if row.classification is None:
+                continue
+            primary = row.cluster
+            primary_interior = _cluster_interior_code(primary.bbox_pt, page_texts)
+            primary_code = primary_interior[0] if primary_interior is not None else None
+            entity_kind, canonical_type, confidence = row.classification
+            for candidate in page_clusters:
+                cand_key = (candidate.page, candidate.geometry_key)
+                if cand_key in prototype_geometry_keys:
+                    continue
+                cx0, cy0, cx1, cy1 = candidate.bbox_pt
+                if not (fx0 - 1.0 <= cx0 and cx1 <= fx1 + 1.0 and fy0 - 1.0 <= cy0 and cy1 <= fy1 + 1.0):
+                    continue
+                if candidate.bbox_pt[2] >= primary.bbox_pt[0]:
+                    continue
+                if abs(candidate.center_pt[1] - primary.center_pt[1]) > _LEGEND_ROW_VERTICAL_TOLERANCE_PT:
+                    continue
+                if row.label.x_pt - candidate.bbox_pt[2] > _LEGEND_LABEL_HORIZONTAL_DISTANCE_PT:
+                    continue
+                cand_interior = _cluster_interior_code(candidate.bbox_pt, page_texts)
+                cand_code = cand_interior[0] if cand_interior is not None else None
+                if primary_code is not None and cand_code != primary_code:
+                    continue
+                if primary_code is None and cand_code is not None:
+                    continue
+                prototype_geometry_keys.add(cand_key)
+                if cand_interior is not None:
+                    legend_text_ids.update(cand_interior[1])
+                co_entry = _LegendEntry(
+                    entity_kind=entity_kind,
+                    canonical_type=canonical_type,
+                    confidence=confidence,
+                    prototype=candidate,
+                    label=row.label,
+                    region=region,
+                    label_source_element_ids=(
+                        row.label_source_element_ids or (row.label.element_id,)
+                    ),
+                    interior_code=cand_code,
+                )
+                entries_by_signature.setdefault(
+                    (candidate.page, candidate.shape_signature), []
+                ).append(co_entry)
+                classified_entries_by_page.setdefault(candidate.page, []).append(co_entry)
 
     legend_by_signature: dict[tuple[int, str], _LegendEntry] = {}
     for (page, signature), entries in sorted(entries_by_signature.items()):

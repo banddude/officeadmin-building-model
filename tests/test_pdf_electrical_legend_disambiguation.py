@@ -233,3 +233,108 @@ def test_ceiling_fan_and_smoke_detector_symbol_rules() -> None:
     _check("SMOKE DETECTOR", expected_smoke)
     duct_ranked = _check("DUCT SMOKE DETECTOR", expected_duct)
     assert "smoke_detector" not in {row["canonical_type"] for row in duct_ranked}
+
+
+def test_multi_symbol_coded_legend_row_registers_co_symbol_variant() -> None:
+    """Two coded symbol variants on one ruled legend row should both register
+    without the right-hand interior code stealing the left-hand variant."""
+    import math
+    from oabm.importers.pdf_electrical import (
+        PdfElectricalDocument,
+        ElectricalPdfImporter,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+
+    def _circle(eid: str, cx: float, cy: float, r: float = 4.5) -> PdfVectorPathObservation:
+        pts = tuple(
+            (cx + r * math.cos(2 * math.pi * k / 16), cy + r * math.sin(2 * math.pi * k / 16))
+            for k in range(16)
+        )
+        return PdfVectorPathObservation(
+            element_id=eid, page=1, points_pt=pts, closed=True
+        )
+
+    def _wall_jbox(prefix: str, cx: float, cy: float) -> list[PdfVectorPathObservation]:
+        return [
+            _circle(f"{prefix}c", cx, cy, 4.5),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}s",
+                page=1,
+                points_pt=((cx - 9.0, cy), (cx - 4.5, cy)),
+                closed=False,
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}w",
+                page=1,
+                points_pt=((cx - 9.0, cy - 4.5), (cx - 9.0, cy + 4.5)),
+                closed=False,
+            ),
+        ]
+
+    def _duplex(prefix: str, cx: float, cy: float) -> list[PdfVectorPathObservation]:
+        return [
+            _circle(f"{prefix}c", cx, cy, 4.5),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}p1",
+                page=1,
+                points_pt=((cx - 7.5, cy - 1.8), (cx + 2.5, cy - 1.8)),
+                closed=False,
+            ),
+            PdfVectorPathObservation(
+                element_id=f"{prefix}p2",
+                page=1,
+                points_pt=((cx - 7.5, cy + 1.8), (cx + 2.5, cy + 1.8)),
+                closed=False,
+            ),
+        ]
+
+    # Sheet border + ruled legend frame on the left side of page 1
+    sheet_border = PdfVectorPathObservation(
+        element_id="p1:sheet_border",
+        page=1,
+        points_pt=((0.0, 0.0), (1200.0, 0.0), (1200.0, 800.0), (0.0, 800.0)),
+        closed=True,
+    )
+    frame = PdfVectorPathObservation(
+        element_id="p1:frame",
+        page=1,
+        points_pt=((20.0, 200.0), (360.0, 200.0), (360.0, 420.0), (20.0, 420.0)),
+        closed=True,
+    )
+    vectors = [
+        sheet_border,
+        frame,
+        # Row 1: two coded J variants side by side (wall-mounted left, ceiling-mounted right)
+        *_wall_jbox("p1:leg_jw_", 45.0, 270.0),
+        _circle("p1:leg_jc", 75.0, 270.0, 4.5),
+        # Row 2: uncoded duplex receptacle
+        *_duplex("p1:leg_dup_", 75.0, 240.0),
+        # Row 3: coded ceiling sensor so legend has >= 3 rows
+        _circle("p1:leg_os", 75.0, 215.0, 4.5),
+        # Field devices on the right side of page 1
+        *_wall_jbox("p1:fld_jw_", 620.0, 270.0),
+        *_duplex("p1:fld_dup_", 620.0, 210.0),
+    ]
+    texts = [
+        PdfTextObservation(element_id="p1:h1", page=1, text="ELECTRICAL SYMBOL LEGEND", x_pt=30.0, y_pt=380.0, font_size_pt=10.0),
+        PdfTextObservation(element_id="p1:t_jw", page=1, text="J", x_pt=45.0, y_pt=270.0, font_size_pt=6.0),
+        PdfTextObservation(element_id="p1:t_jc", page=1, text="J", x_pt=75.0, y_pt=270.0, font_size_pt=6.0),
+        PdfTextObservation(element_id="p1:l_jb", page=1, text="JUNCTION BOX", x_pt=100.0, y_pt=270.0, font_size_pt=8.0),
+        PdfTextObservation(element_id="p1:l_dup", page=1, text="DUPLEX RECEPTACLE", x_pt=100.0, y_pt=240.0, font_size_pt=8.0),
+        PdfTextObservation(element_id="p1:t_os", page=1, text="OS", x_pt=75.0, y_pt=215.0, font_size_pt=6.0),
+        PdfTextObservation(element_id="p1:l_os", page=1, text="OCCUPANCY SENSOR", x_pt=100.0, y_pt=215.0, font_size_pt=8.0),
+        # Field interior code for the wall-mounted junction box
+        PdfTextObservation(element_id="p1:fld_t_jw", page=1, text="J", x_pt=620.0, y_pt=270.0, font_size_pt=6.0),
+    ]
+    doc = PdfElectricalDocument(
+        source_id="synthetic:co-symbol-legend",
+        page_count=1,
+        texts=tuple(texts),
+        vectors=tuple(vectors),
+    )
+    bm = ElectricalPdfImporter().import_document(doc)
+    types = sorted(d.device_type for d in bm.electrical_devices)
+    expected_jb = "junction_box"
+    expected_dup = "receptacle_duplex"
+    assert types == sorted([expected_jb, expected_dup]), f"got {types}"

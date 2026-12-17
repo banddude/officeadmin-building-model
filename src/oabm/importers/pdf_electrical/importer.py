@@ -629,6 +629,24 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         "ceiling_fan",
         0.95,
     ),
+    SymbolRule(
+        r"\b(?:PHOTO\s*CELLS?|PHOTO\s*SENSORS?|DAYLIGHT\s+SENSORS?)\b",
+        "device",
+        "daylight_sensor",
+        0.95,
+    ),
+    SymbolRule(
+        r"\bHORN\s*/?\s*STROBES?\b",
+        "device",
+        "horn_strobe",
+        0.95,
+    ),
+    SymbolRule(
+        r"\b(?:WIRELESS|WI-?FI)\s+ACCESS\s+POINTS?\b",
+        "device",
+        "wap",
+        0.95,
+    ),
     # The generic receptacle yields to the specific duplex and quad rules, and
     # "RECESSED" is not a receptacle abbreviation.
     SymbolRule(
@@ -4507,6 +4525,7 @@ _PASSIVE_LOW_VOLTAGE_DEVICE_TYPES: frozenset[str] = frozenset(
         "data_outlet",
         "catv_outlet",
         "junction_box_data",
+        "wap",
     }
 )
 _LEGEND_INTRO_HEADING_RE = re.compile(
@@ -9086,6 +9105,9 @@ def _annotation_code_legend_match(
         "OS": ("occupancy_sensor",),
         "VS": ("vacancy_sensor", "occupancy_sensor"),
         "VC": ("vacancy_sensor", "occupancy_sensor"),
+        "PC": ("daylight_sensor",),
+        "HS": ("horn_strobe",),
+        "WAP": ("wap",),
     }
     # A legend that lists a dimmer switch draws its dimmer glyph as a bare
     # "D"; on such a sheet D is never a data-outlet abbreviation.

@@ -616,7 +616,19 @@ DEFAULT_SYMBOL_RULES: tuple[SymbolRule, ...] = (
         0.95,
     ),
     SymbolRule(r"\bSMOKE\s+ALARM\b", "device", "smoke_alarm", 0.95),
+    SymbolRule(
+        r"^(?!.*\bDUCT\b).*\bSMOKE\s+DETECTORS?\b",
+        "device",
+        "smoke_detector",
+        0.95,
+    ),
     SymbolRule(r"\bHEAT\s+DETECTOR\b", "device", "heat_detector", 0.95),
+    SymbolRule(
+        r"\b(?:CEILING|PADDLE)\s+FANS?\b",
+        "device",
+        "ceiling_fan",
+        0.95,
+    ),
     # The generic receptacle yields to the specific duplex and quad rules, and
     # "RECESSED" is not a receptacle abbreviation.
     SymbolRule(
@@ -9062,8 +9074,8 @@ def _annotation_code_legend_match(
         "D": ("data_outlet",),
         "DATA": ("data_outlet",),
         "OS": ("occupancy_sensor",),
-        "VS": ("vacancy_sensor",),
-        "VC": ("vacancy_sensor",),
+        "VS": ("vacancy_sensor", "occupancy_sensor"),
+        "VC": ("vacancy_sensor", "occupancy_sensor"),
     }
     # A legend that lists a dimmer switch draws its dimmer glyph as a bare
     # "D"; on such a sheet D is never a data-outlet abbreviation.

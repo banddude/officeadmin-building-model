@@ -603,3 +603,69 @@ def test_numeric_only_annotation_code_does_not_match_legend_prose_numbers() -> N
     )
     matched = _annotation_code_legend_match(led_sym, entries)
     assert matched is not None and matched[0] is not None and matched[0].canonical_type == "luminaire"
+
+
+def test_direct_circuit_tag_resolves_clear_proximity_dominant_device() -> None:
+    """A direct circuit tag sitting immediately beside one powered device resolves
+    when the next-nearest powered device is at least 2x and 18 pt farther away,
+    while genuinely close pairs still fail closed as ambiguous."""
+    from oabm.importers.pdf_electrical import (
+        ElectricalPdfImporter,
+        PdfElectricalDocument,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+
+    def _rect(eid: str, x0: float, y0: float, x1: float, y1: float) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)),
+            closed=True,
+        )
+
+    def _tri(eid: str, x0: float, y0: float) -> PdfVectorPathObservation:
+        return PdfVectorPathObservation(
+            element_id=eid,
+            page=1,
+            points_pt=((x0, y0), (x0 + 10.0, y0), (x0 + 5.0, y0 + 10.0), (x0, y0)),
+            closed=True,
+        )
+
+    vectors = [
+        # Legend frame with 2 rows (DUPLEX RECEPTACLE + DATA OUTLET)
+        _rect("p1:v_frame", 10.0, 10.0, 240.0, 130.0),
+        _rect("p1:v_rec_proto", 30.0, 80.0, 42.0, 92.0),
+        _tri("p1:v_data_proto", 30.0, 40.0),
+        # Pair 1: dominant proximity (15 pt vs 52 pt from tag LP-1 at (321, 306))
+        _rect("p1:v_dev1", 300.0, 300.0, 312.0, 312.0),
+        _rect("p1:v_dev2", 367.0, 300.0, 379.0, 312.0),
+        # Pair 2: genuinely ambiguous (18 pt vs 28 pt from tag LP-3 at (524, 306))
+        _rect("p1:v_dev3", 500.0, 300.0, 512.0, 312.0),
+        _rect("p1:v_dev4", 546.0, 300.0, 558.0, 312.0),
+    ]
+    texts = [
+        PdfTextObservation(element_id="p1:t_hdr", page=1, text="ELECTRICAL LEGEND", x_pt=20.0, y_pt=114.0),
+        PdfTextObservation(element_id="p1:t_rec", page=1, text="DUPLEX RECEPTACLE", x_pt=60.0, y_pt=86.0),
+        PdfTextObservation(element_id="p1:t_data", page=1, text="DATA OUTLET", x_pt=60.0, y_pt=45.0),
+        PdfTextObservation(element_id="p1:t_panel", page=1, text="PANEL LP", x_pt=650.0, y_pt=600.0),
+        PdfTextObservation(element_id="p1:t_tag1", page=1, text="LP-1", x_pt=321.0, y_pt=306.0),
+        PdfTextObservation(element_id="p1:t_tag3", page=1, text="LP-3", x_pt=524.0, y_pt=306.0),
+    ]
+    doc = PdfElectricalDocument(
+        source_id="synthetic:direct-tag-proximity-dominance",
+        page_count=1,
+        texts=tuple(texts),
+        vectors=tuple(vectors),
+    )
+    bm = ElectricalPdfImporter().import_document(doc)
+    assert [c.circuit_number for c in bm.circuits] == ["1"], (
+        f"devs={len(bm.electrical_devices)}, eq={len(bm.electrical_equipment)}, "
+        f"ckts={bm.circuits}, unres={bm.attributes['pdf_electrical']['unresolved_circuits']}"
+    )
+    unresolved = bm.attributes["pdf_electrical"]["unresolved_circuits"]
+    assert any(
+        row.get("source_text") == "LP-3"
+        and row.get("reason_code") == "ambiguous_device_association"
+        for row in unresolved
+    )

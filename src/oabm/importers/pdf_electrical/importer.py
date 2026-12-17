@@ -19260,6 +19260,30 @@ class ElectricalPdfImporter:
                 ]
                 if len(powered_nearby) == 1:
                     nearby_devices = powered_nearby
+                elif len(powered_nearby) > 1:
+                    # Pick nearest powered candidate only on strict dominance
+                    # (<=0.5*radius, >=2x ratio, >=18 pt gap); else fail closed.
+                    ranked_nearby = sorted(
+                        (
+                            _distance_pt(
+                                observation.x_pt,
+                                observation.y_pt,
+                                entity_source_positions[entity.id][1],
+                                entity_source_positions[entity.id][2],
+                            ),
+                            entity.id,
+                            entity,
+                        )
+                        for entity in powered_nearby
+                    )
+                    nearest_dist = ranked_nearby[0][0]
+                    second_dist = ranked_nearby[1][0]
+                    if (
+                        nearest_dist <= 0.5 * self.topology_annotation_radius_pt
+                        and second_dist >= 2.0 * nearest_dist
+                        and (second_dist - nearest_dist) >= 18.0
+                    ):
+                        nearby_devices = [ranked_nearby[0][2]]
             if len(nearby_devices) == 1 and entity_identity_text_owner.get(
                 observation.element_id
             ) == nearby_devices[0].id:

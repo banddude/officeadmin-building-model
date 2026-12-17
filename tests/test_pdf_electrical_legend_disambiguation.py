@@ -535,3 +535,71 @@ def test_ruled_frame_co_symbol_requires_shared_interior_code() -> None:
     # Only the genuine luminaire square should match; the stray triangle must NOT be registered as luminaire
     types = [d.device_type for d in bm.electrical_devices]
     assert types == ["luminaire"], f"expected single luminaire, got {types}"
+
+
+def test_numeric_only_annotation_code_does_not_match_legend_prose_numbers() -> None:
+    """Pure numeric annotation codes (e.g. a 3-way switch subscript '3') must
+    not match incidental numbers inside a legend row description."""
+    from oabm.importers.pdf_electrical import (
+        PdfSymbolObservation,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+    from oabm.importers.pdf_electrical.importer import (
+        _LegendEntry,
+        _LegendRegion,
+        _annotation_code_legend_match,
+        _make_vector_cluster,
+    )
+
+    proto = _make_vector_cluster(
+        (
+            PdfVectorPathObservation(
+                "p1:v_num_proto",
+                1,
+                ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)),
+                closed=True,
+            ),
+        )
+    )
+    region = _LegendRegion(page=1, method="title-match", confidence=0.98, heading=None, rows=())
+    entries = [
+        _LegendEntry(
+            "device",
+            "luminaire",
+            0.95,
+            proto,
+            PdfTextObservation(
+                element_id="p1:l_num",
+                page=1,
+                text="4 FT LINEAR LED FIXTURE, 3 LAMP",
+                x_pt=20.0,
+                y_pt=30.0,
+            ),
+            region,
+        ),
+    ]
+    for numeric_code in ("3", "4"):
+        sym = PdfSymbolObservation(
+            element_id=f"p1:s_{numeric_code}",
+            page=1,
+            name="/Square",
+            x_pt=200.0,
+            y_pt=200.0,
+            source_kind="annotation:square",
+            metadata={"contents": numeric_code},
+        )
+        assert _annotation_code_legend_match(sym, entries) is None
+
+    # Alphanumeric / alphabetic codes still match verbatim
+    led_sym = PdfSymbolObservation(
+        element_id="p1:s_led",
+        page=1,
+        name="/Square",
+        x_pt=200.0,
+        y_pt=200.0,
+        source_kind="annotation:square",
+        metadata={"contents": "LED"},
+    )
+    matched = _annotation_code_legend_match(led_sym, entries)
+    assert matched is not None and matched[0] is not None and matched[0].canonical_type == "luminaire"

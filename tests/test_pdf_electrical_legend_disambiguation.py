@@ -423,3 +423,55 @@ def test_coded_field_cluster_excludes_uncoded_legend_prototypes() -> None:
     types = sorted(d.device_type for d in bm.electrical_devices)
     expected_dup = "receptacle_duplex"
     assert types == [expected_dup, expected_dup], f"got {types}"
+
+
+def test_daylight_sensor_horn_strobe_and_wap_legend_and_code_rules() -> None:
+    """Photo cells / daylight sensors, horn/strobes, and wireless access points
+    classify unambiguously and match PC / HS / WAP annotation codes."""
+    from oabm.importers.pdf_electrical import (
+        PdfSymbolObservation,
+        PdfTextObservation,
+        PdfVectorPathObservation,
+    )
+    from oabm.importers.pdf_electrical.importer import (
+        DEFAULT_SYMBOL_RULES,
+        _LegendEntry,
+        _LegendRegion,
+        _annotation_code_legend_match,
+        _classify_semantic_text,
+        _make_vector_cluster,
+    )
+
+    expected_pc = "daylight_sensor"
+    expected_hs = "horn_strobe"
+    expected_wap = "wap"
+
+    for label, expected in (
+        ("CEILING PHOTO CELL", expected_pc),
+        ("DAYLIGHT SENSOR", expected_pc),
+        ("WALL HORN/STROBE", expected_hs),
+        ("CEILING WIRELESS ACCESS POINT", expected_wap),
+    ):
+        cls, _ = _classify_semantic_text(label, DEFAULT_SYMBOL_RULES, ambiguity_margin=0.05)
+        assert cls is not None and cls[1] == expected, f"{label} -> {cls}"
+
+    proto = _make_vector_cluster(
+        (
+            PdfVectorPathObservation(
+                "p1:v1",
+                1,
+                ((0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)),
+                closed=True,
+            ),
+        )
+    )
+    region = _LegendRegion(page=1, method="title-match", confidence=0.98, heading=None, rows=())
+    entries = [
+        _LegendEntry("device", expected_pc, 0.95, proto, PdfTextObservation(element_id="p1:l1", page=1, text="DAYLIGHT SENSOR", x_pt=20.0, y_pt=30.0), region),
+        _LegendEntry("device", expected_hs, 0.95, proto, PdfTextObservation(element_id="p1:l2", page=1, text="HORN/STROBE", x_pt=20.0, y_pt=20.0), region),
+        _LegendEntry("device", expected_wap, 0.95, proto, PdfTextObservation(element_id="p1:l3", page=1, text="WIRELESS ACCESS POINT", x_pt=20.0, y_pt=10.0), region),
+    ]
+    for code, expected in (("PC", expected_pc), ("HS", expected_hs), ("WAP", expected_wap)):
+        sym = PdfSymbolObservation(element_id=f"p1:s_{code}", page=1, name=code, x_pt=200.0, y_pt=200.0, source_kind="annotation:square", metadata={"contents": code})
+        res = _annotation_code_legend_match(sym, entries)
+        assert res is not None and res[0] is not None and res[0].canonical_type == expected, f"{code} -> {res}"

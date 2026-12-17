@@ -7198,11 +7198,21 @@ def _match_cluster_to_legend_entries(
         page_texts = [text for text in texts if text.page == cluster.page]
         interior = _cluster_interior_code(cluster.bbox_pt, page_texts)
         cluster_code = interior[0] if interior is not None else None
-        entries = tuple(
-            entry
+        known_codes = {
+            entry.interior_code
             for entry in entries
-            if entry.interior_code is None or entry.interior_code == cluster_code
-        )
+            if entry.interior_code is not None
+        }
+        if cluster_code is not None and cluster_code in known_codes:
+            entries = tuple(
+                entry for entry in entries if entry.interior_code == cluster_code
+            )
+        else:
+            entries = tuple(
+                entry
+                for entry in entries
+                if entry.interior_code is None or entry.interior_code == cluster_code
+            )
     candidate_strokes = _comparison_stroke_counts(cluster)
     base_diagnostics: dict[str, Any] = {
         "nearest_type": None,

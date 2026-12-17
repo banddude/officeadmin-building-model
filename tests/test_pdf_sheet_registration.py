@@ -577,7 +577,10 @@ def test_refused_registration_stays_pending_and_convergence_rejects_it(tmp_path:
         converge_pdf_models(architecture, electrical)
 
 
-def test_multi_page_electrical_set_needs_every_page_registered(tmp_path: Path) -> None:
+def test_pending_page_does_not_zero_registered_page_placement(tmp_path: Path) -> None:
+    # Hypothesis: all-or-nothing page_transforms() let one pending page
+    # (cover/schedule/detail) zero placement for the whole set. Registered
+    # pages must place; pending pages stay unplaced with reason codes.
     _, source, architecture = _architecture(tmp_path)
     electrical_path = _electrical(
         tmp_path,
@@ -587,14 +590,33 @@ def test_multi_page_electrical_set_needs_every_page_registered(tmp_path: Path) -
     result = _register(architecture, source, electrical_path)
     assert [page.status for page in result.pages] == [REGISTERED, REGISTRATION_PENDING]
     assert result.all_registered is False
-    assert result.page_transforms() is None
-    # One page's transform cannot stand in for the whole document.
+    assert result.page_transforms() is None  # whole-document contract unchanged
+    assert result.registered_page_transforms() == {1: result.pages[0].transform}
+    pending = result.pending_page_reasons()
+    assert list(pending) == [2]
+    assert pending[2].startswith("registration_pending:")
+    # One page's transform still cannot stand in for the whole document.
     with pytest.raises(ElectricalPdfError, match="every PDF page"):
         ElectricalPdfImporter().import_pdf(
             electrical_path,
             source_id="fixture:electrical",
             page_transforms={1: result.pages[0].transform},
         )
+    # Per-page import: registered page places, pending page excluded.
+    electrical = ElectricalPdfImporter().import_pdf(
+        electrical_path,
+        source_id="fixture:electrical",
+        page_transforms=result.registered_page_transforms(),
+        selected_pages=[1],
+        excluded_page_reasons=pending,
+    )
+    assert electrical.attributes["pdf_electrical"]["registration_pending"] is False
+    merged = converge_pdf_models(architecture, electrical, registration=result)
+    validate_model(merged)
+    [placed] = merged.electrical_devices
+    expected = _local(SECOND, EVSE_AT)
+    assert placed.pose.position.x == pytest.approx(expected[0] * MPP, abs=0.05)
+    assert placed.pose.position.y == pytest.approx(expected[1] * MPP, abs=0.05)
 
 
 def test_registration_is_deterministic_and_order_independent(tmp_path: Path) -> None:

@@ -163,13 +163,25 @@ def _registered_target_level(
         return None, True
 
     level_id = registration.get("level_id")
+    source_page = lane.get("source_page")
+    # Per-page acceptance: this entity's page must itself be registered.
+    # Other pages staying pending (cover, schedule, detail) does not refuse
+    # a registered plan page, and a pending page's entity is still refused.
+    page_registered = (
+        isinstance(accepted_registration, ElectricalSheetRegistration)
+        and isinstance(source_page, int)
+        and not isinstance(source_page, bool)
+        and any(
+            page.page == source_page and page.status == "registered"
+            for page in accepted_registration.pages
+        )
+    )
     if (not isinstance(accepted_registration, ElectricalSheetRegistration)
-            or not accepted_registration.all_registered
+            or not page_registered
             or accepted_registration.architecture_model_id != architecture.model_id
             or accepted_registration.frame_id != architecture.coordinate_system.frame_id):
         return refuse("target-level assignment requires the accepted sheet-registration result")
     binding = registration.get("source_binding")
-    source_page = lane.get("source_page")
     coefficients = {key: value for key, value in transform.items() if key != "registration"}
     # The electrical importer preserves observed source kinds such as
     # "form-xobject" and "annotation" as well as "pdf-vector-path". The

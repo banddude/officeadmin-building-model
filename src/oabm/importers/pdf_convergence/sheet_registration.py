@@ -12,10 +12,11 @@ architectural drawing region (#103), from deterministic evidence only:
 Matching uses the printed scale ratio between the two sheets and no rotation.
 A page is registered only when its evidence is sufficient, spread out,
 consistent, and unique. Otherwise the page stays ``registration_pending`` with
-stable reason codes, and the electrical import stays unregistered, which the
-Gate D convergence refuses. The result never mutates either model. It returns
-proposals and, only when every page is registered, the ``PdfPageTransform``
-mapping the electrical importer accepts. Transforms carry ``inferred``
+stable reason codes, and that page stays unplaced, which Gate D convergence
+refuses for its entities. Registered pages still place per page via
+``registered_page_transforms()``; one pending page no longer zeroes the set.
+The result never mutates either model. It returns proposals and the
+``PdfPageTransform`` mapping the electrical importer accepts. Transforms carry ``inferred``
 registration evidence; the electrical source positions stay observed facts.
 
 An optional phase-correlation cross-check
@@ -198,8 +199,37 @@ class ElectricalSheetRegistration:
 
         if not self.all_registered:
             return None
-        placements = {page.page: page.placement for page in self.pages}
+        return self.registered_page_transforms()
+
+    def registered_page_transforms(
+        self,
+    ) -> dict[int, PdfPageTransform | tuple[DrawingRegionTransform, ...]]:
+        """Placements for registered pages only, keyed by original page.
+
+        A pending page (cover, schedule, detail, single-line) no longer
+        zeroes placement for the whole set: callers import exactly these
+        pages (``selected_pages``) and exclude the rest with
+        :meth:`pending_page_reasons`, so registered plan pages place their
+        devices while pending pages stay unplaced. Gate D safety is
+        unchanged: a pending page contributes no transform, and convergence
+        accepts a target level only for a page this result registered.
+        """
+
+        placements = {
+            page.page: page.placement
+            for page in self.pages
+            if page.status == REGISTERED
+        }
         return {page: value for page, value in placements.items() if value is not None}
+
+    def pending_page_reasons(self) -> dict[int, str]:
+        """Why each pending page stayed unplaced, for excluded-page records."""
+
+        return {
+            page.page: "registration_pending: " + ",".join(page.reason_codes or ("unknown",))
+            for page in self.pages
+            if page.status != REGISTERED
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {

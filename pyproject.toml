@@ -35,6 +35,7 @@ oabm-company-sheets = "oabm.drawings.company_sheets:main"
 oabm-site-plan = "oabm.drawings.site_plan:main"
 oabm-panel-schedule-sheets = "oabm.drawings.schedule_set:main"
 oabm-blank-sheets = "oabm.drawings.blank_set:main"
+oabm-dxf2dwg = "oabm.drawings.sheet_dwg:main"
 oabm-native-bonsai = "oabm.native_bonsai.__main__:main"
 oabm-native-review-sheets = "oabm.drawings.native_sheet_set:main"
 
